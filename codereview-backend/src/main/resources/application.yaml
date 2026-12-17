@@ -1,6 +1,8 @@
 spring:
   application:
     name: codereview
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
 
 
 
@@ -22,3 +24,17 @@ spring:
 
   server:
     port: ${SERVER_PORT:8080}
+
+github:
+  api-base: ${GITHUB_API_BASE:https://api.github.com}
+  token: ${GITHUB_TOKEN:}
+  timeout-seconds: ${GITHUB_TIMEOUT_SECONDS:30}
+
+groq:
+  api-key: ${GROQ_API_KEY:}
+  model: ${GROQ_MODEL:}
+  timeout-seconds: ${GROQ_TIMEOUT_SECONDS:60}
+
+semgrep:
+  command: ${SEMGREP_COMMAND:semgrep}
+  timeout-seconds: ${SEMGREP_TIMEOUT_SECONDS:60}

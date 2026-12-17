@@ -6,8 +6,8 @@ services:
     container_name: code-review-db
     environment:
       POSTGRES_DB: codereview
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: ${DB_USERNAME:?DB_USERNAME must be set}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
     ports:
       - "5433:5432"
     volumes:

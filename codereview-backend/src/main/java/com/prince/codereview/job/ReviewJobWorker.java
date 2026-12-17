@@ -3,9 +3,12 @@ package com.prince.codereview.job;
 import com.prince.codereview.model.JobStatus;
 import com.prince.codereview.model.ReviewJob;
 import com.prince.codereview.repository.ReviewJobRepository;
+import com.prince.codereview.review.ReviewPipelineResult;
+import com.prince.codereview.review.ReviewPipelineService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -17,6 +20,7 @@ import java.util.Optional;
 @Component
 @RequiredArgsConstructor
 @Slf4j
+@ConditionalOnProperty(name = "review.worker.enabled", havingValue = "true", matchIfMissing = true)
 public class ReviewJobWorker {
 
     private static final int MAX_ATTEMPTS = 3;
@@ -24,26 +28,32 @@ public class ReviewJobWorker {
 
     private final ReviewJobRepository reviewJobRepository;
     private final TransactionTemplate transactionTemplate;
+    private final ReviewPipelineService reviewPipelineService;
 
     @Scheduled(fixedDelay = 10_000)
     public void processNextJob() {
-        ReviewJob job = claimNextJob();
-        if (job == null) return;
+        ClaimedJob claimedJob = claimNextJob();
+        if (claimedJob == null) return;
 
         try {
-            doWork(job);
-            markCompleted(job);
+            ReviewPipelineResult result = reviewPipelineService.review(
+                    claimedJob.repositoryFullName(), claimedJob.pullRequestNumber());
+            markCompleted(claimedJob.job());
+            log.info("Job {} completed: {} changed files, {} static findings, {} AI findings",
+                    claimedJob.job().getId(), result.changedFiles().size(),
+                    result.staticFindings().size(), result.aiFindings().size());
         } catch (OptimisticLockingFailureException e) {
             log.warn("Job {} was reclaimed by recovery while we were processing it — "
-                    + "discarding our result to avoid clobbering the new worker's outcome", job.getId());
+                    + "discarding our result to avoid clobbering the new worker's outcome", claimedJob.job().getId());
         } catch (Exception e) {
-            log.error("Job {} failed on attempt {}: {}", job.getId(), job.getAttempts(), e.getMessage(), e);
-            markFailedOrRetry(job, e.getMessage());
+            log.error("Job {} failed on attempt {} ({}): {}", claimedJob.job().getId(),
+                    claimedJob.job().getAttempts(), e.getClass().getSimpleName(), e.getMessage());
+            markFailedOrRetry(claimedJob.job(), e.getMessage());
         }
     }
 
     // ---- Transaction 1: claim (short, commits immediately) ----
-    private ReviewJob claimNextJob() {
+    private ClaimedJob claimNextJob() {
         return transactionTemplate.execute(status -> {
             Optional<ReviewJob> opt = reviewJobRepository.findNextPendingJob();
             if (opt.isEmpty()) return null;
@@ -54,17 +64,13 @@ public class ReviewJobWorker {
             job.setStartedAt(LocalDateTime.now());
             job.setAttempts(job.getAttempts() + 1);
             ReviewJob saved = reviewJobRepository.save(job);
+            String repositoryFullName = job.getPullRequest().getRepository().getFullName();
+            Integer pullRequestNumber = job.getPullRequest().getGithubPrNumber();
 
             log.info("Claimed job {} (attempt {}/{})",
                     saved.getId(), saved.getAttempts(), MAX_ATTEMPTS);
-            return saved;
+            return new ClaimedJob(saved, repositoryFullName, pullRequestNumber);
         });
-    }
-
-    // ---- No transaction: the actual work ----
-    private void doWork(ReviewJob job) throws InterruptedException {
-        // Placeholder. Sprint 2 replaces this with: fetch diff → static analysis → AI → comments.
-        Thread.sleep(5_000);
     }
 
     // ---- Transaction 2a: complete ----
@@ -111,5 +117,8 @@ public class ReviewJobWorker {
         if (recovered != null && recovered > 0) {
             log.warn("Recovery pass reset {} stale PROCESSING jobs", recovered);
         }
+    }
+
+    private record ClaimedJob(ReviewJob job, String repositoryFullName, Integer pullRequestNumber) {
     }
 }
