@@ -3,6 +3,7 @@ package com.prince.codereview.review;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -173,6 +174,48 @@ class ReviewEngineServiceTest {
                 "Issue", "Description.", ReviewFinding.Source.STATIC_ANALYSIS)), List.of())))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("invalid finding");
+    }
+
+    @Test
+    void marksOnlyNewSideLinesPresentInTheReviewedDiffAsInlineEligible() {
+        String patch = "@@ -10,3 +10,4 @@\n context\n-deleted\n+added\n next context\n";
+        ReviewPipelineResult pipeline = new ReviewPipelineResult(
+                "a".repeat(40),
+                List.of(new ChangedFile("src/Main.java", "modified", 1, 1, patch, "source"),
+                        new ChangedFile("src/Removed.java", "removed", 0, 2,
+                                "@@ -1,2 +0,0 @@\n-deleted", null),
+                        new ChangedFile("src/Renamed.java", "renamed", 1, 1,
+                                "@@ -1 +1 @@\n-old\n+new", "source")),
+                List.of(finding("src/Main.java", 10, ReviewFinding.Severity.LOW,
+                                ReviewFinding.Category.CODE_QUALITY, "Context", "Context line.",
+                                ReviewFinding.Source.STATIC_ANALYSIS),
+                        finding("src/Main.java", 11, ReviewFinding.Severity.HIGH,
+                                ReviewFinding.Category.SECURITY, "Added", "Added line.",
+                                ReviewFinding.Source.STATIC_ANALYSIS),
+                        finding("src/Main.java", 12, ReviewFinding.Severity.MEDIUM,
+                                ReviewFinding.Category.MAINTAINABILITY, "Context", "Following context.",
+                                ReviewFinding.Source.STATIC_ANALYSIS),
+                        finding("src/Removed.java", 1, ReviewFinding.Severity.HIGH,
+                                ReviewFinding.Category.SECURITY, "Deleted", "Deleted file.",
+                                ReviewFinding.Source.STATIC_ANALYSIS),
+                        finding("src/Main.java", 99, ReviewFinding.Severity.HIGH,
+                                ReviewFinding.Category.SECURITY, "Outside", "Outside diff.",
+                                ReviewFinding.Source.STATIC_ANALYSIS),
+                        finding("src/Renamed.java", 1, ReviewFinding.Severity.LOW,
+                                ReviewFinding.Category.CODE_QUALITY, "Rename", "Renamed file line.",
+                                ReviewFinding.Source.STATIC_ANALYSIS)), List.of());
+
+        ReviewEngineResult result = service.evaluate(pipeline);
+
+        assertThat(result.reviewedHeadSha()).isEqualTo("a".repeat(40));
+        assertThat(result.changedFileCount()).isEqualTo(3);
+        assertThat(result.inlineLocations()).containsExactlyInAnyOrder(
+                new ReviewEngineResult.FindingLocation("src/Main.java", 10),
+                new ReviewEngineResult.FindingLocation("src/Main.java", 11),
+                new ReviewEngineResult.FindingLocation("src/Main.java", 12),
+                new ReviewEngineResult.FindingLocation("src/Renamed.java", 1));
+        assertThat(result.findings().stream().filter(finding -> finding.filePath().equals("src/Removed.java")))
+                .noneMatch(result::hasInlineLocation);
     }
 
     private ReviewPipelineResult pipeline(List<ReviewFinding> staticFindings, List<ReviewFinding> aiFindings) {

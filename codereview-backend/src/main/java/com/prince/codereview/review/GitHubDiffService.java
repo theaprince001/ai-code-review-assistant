@@ -40,20 +40,15 @@ public class GitHubDiffService {
     }
 
     public List<ChangedFile> extractDiff(String repositoryFullName, int pullRequestNumber) {
+        return extractPullRequestDiff(repositoryFullName, pullRequestNumber).changedFiles();
+    }
+
+    public PullRequestDiff extractPullRequestDiff(String repositoryFullName, int pullRequestNumber) {
         if (pullRequestNumber <= 0) {
             throw new IllegalArgumentException("Pull request number must be positive");
         }
         RepositoryCoordinates repository = RepositoryCoordinates.parse(repositoryFullName);
-
-        JsonNode pullRequest = getJson(
-                "/repos/{owner}/{repo}/pulls/{number}",
-                repository.owner(), repository.name(), pullRequestNumber);
-        JsonNode headShaNode = pullRequest.path("head").path("sha");
-        if (!headShaNode.isTextual() || headShaNode.asText().isBlank()) {
-            throw new ReviewIntegrationException("GitHub pull request response did not include a head SHA");
-        }
-        String headSha = headShaNode.asText();
-
+        String headSha = getHeadSha(repository, pullRequestNumber);
         List<FileChange> fileChanges = loadFileChanges(repository, pullRequestNumber);
         List<ChangedFile> changedFiles = new ArrayList<>(fileChanges.size());
         for (FileChange file : fileChanges) {
@@ -61,7 +56,21 @@ public class GitHubDiffService {
             changedFiles.add(new ChangedFile(
                     file.path(), file.status(), file.additions(), file.deletions(), file.patch(), source));
         }
-        return List.copyOf(changedFiles);
+        if (!headSha.equals(getHeadSha(repository, pullRequestNumber))) {
+            throw new ReviewIntegrationException("GitHub pull request changed while its diff was being extracted");
+        }
+        return new PullRequestDiff(headSha, changedFiles);
+    }
+
+    private String getHeadSha(RepositoryCoordinates repository, int pullRequestNumber) {
+        JsonNode pullRequest = getJson(
+                "/repos/{owner}/{repo}/pulls/{number}",
+                repository.owner(), repository.name(), pullRequestNumber);
+        JsonNode headShaNode = pullRequest.path("head").path("sha");
+        if (!headShaNode.isTextual() || headShaNode.asText().isBlank()) {
+            throw new ReviewIntegrationException("GitHub pull request response did not include a head SHA");
+        }
+        return headShaNode.asText();
     }
 
     private List<FileChange> loadFileChanges(RepositoryCoordinates repository, int pullRequestNumber) {

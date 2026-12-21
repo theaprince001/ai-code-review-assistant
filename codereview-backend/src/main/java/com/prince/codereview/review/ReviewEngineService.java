@@ -8,6 +8,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static com.prince.codereview.review.ReviewFinding.Category;
@@ -23,6 +25,7 @@ public class ReviewEngineService {
     private static final int MAX_RISK_ENTRIES = 10;
     private static final int MAX_PERSISTED_TEXT_LENGTH = 4000;
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+    private static final Pattern HUNK_HEADER = Pattern.compile("^@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@.*$");
 
     public ReviewEngineResult evaluate(ReviewPipelineResult pipelineResult) {
         if (pipelineResult == null) {
@@ -41,8 +44,11 @@ public class ReviewEngineService {
         int securityScore = calculateScore(findings, Category.SECURITY);
         int maintainabilityScore = calculateScore(findings, Category.MAINTAINABILITY);
         int overallScore = (qualityScore + securityScore + maintainabilityScore + 1) / 3;
+        Set<ReviewEngineResult.FindingLocation> inlineLocations = findInlineLocations(pipelineResult, findings);
 
         return new ReviewEngineResult(
+                pipelineResult.reviewedHeadSha(),
+                pipelineResult.changedFiles().size(),
                 findings,
                 overallScore,
                 qualityScore,
@@ -50,7 +56,55 @@ public class ReviewEngineService {
                 maintainabilityScore,
                 buildSummary(pipelineResult.changedFiles().size(), findings, overallScore,
                         qualityScore, securityScore, maintainabilityScore, counts),
-                buildRisks(findings));
+                buildRisks(findings),
+                inlineLocations);
+    }
+
+    private Set<ReviewEngineResult.FindingLocation> findInlineLocations(
+            ReviewPipelineResult pipelineResult,
+            List<ReviewFinding> findings) {
+        Map<String, Set<Integer>> changedLines = new HashMap<>();
+        for (ChangedFile file : pipelineResult.changedFiles()) {
+            if (file.patch() == null || "removed".equalsIgnoreCase(file.status())) {
+                continue;
+            }
+            Set<Integer> lines = changedLines.computeIfAbsent(file.path(), ignored -> new HashSet<>());
+            int newLine = -1;
+            for (String patchLine : file.patch().split("\\R")) {
+                var hunk = HUNK_HEADER.matcher(patchLine);
+                if (hunk.matches()) {
+                    try {
+                        newLine = Integer.parseInt(hunk.group(1));
+                    } catch (NumberFormatException invalidLineRange) {
+                        newLine = -1;
+                    }
+                } else if (newLine > 0 && patchLine.startsWith("+")) {
+                    newLine = addDiffLine(lines, newLine);
+                } else if (newLine > 0 && patchLine.startsWith(" ")) {
+                    newLine = addDiffLine(lines, newLine);
+                } else if (newLine > 0 && patchLine.startsWith("\\")) {
+                    // The no-newline marker does not correspond to a source line.
+                } else if (newLine > 0 && patchLine.startsWith("-")) {
+                    // Deleted lines exist only on the old side of the diff.
+                } else if (newLine > 0) {
+                    newLine = -1;
+                }
+            }
+        }
+
+        Set<ReviewEngineResult.FindingLocation> locations = new HashSet<>();
+        for (ReviewFinding finding : findings) {
+            if (finding.lineNumber() != null
+                    && changedLines.getOrDefault(finding.filePath(), Set.of()).contains(finding.lineNumber())) {
+                locations.add(new ReviewEngineResult.FindingLocation(finding.filePath(), finding.lineNumber()));
+            }
+        }
+        return locations;
+    }
+
+    private int addDiffLine(Set<Integer> lines, int lineNumber) {
+        lines.add(lineNumber);
+        return lineNumber == Integer.MAX_VALUE ? -1 : lineNumber + 1;
     }
 
     private void mergeFindings(

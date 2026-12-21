@@ -47,6 +47,7 @@ class GitHubDiffServiceTest {
                 .andExpect(header("Accept", "application/vnd.github.raw+json"))
                 .andExpect(header("Authorization", "Bearer test-github-token"))
                 .andRespond(withSuccess("class Main {\n  void run() {}\n}\n", MediaType.TEXT_PLAIN));
+        expectPullRequest();
 
         List<ChangedFile> files = service.extractDiff("acme/widget", 42);
 
@@ -64,6 +65,7 @@ class GitHubDiffServiceTest {
                 .andRespond(withSuccess("""
                         [{"filename":"src/Removed.java","status":"removed","additions":0,"deletions":8}]
                         """, MediaType.APPLICATION_JSON));
+        expectPullRequest();
 
         List<ChangedFile> files = service.extractDiff("acme/widget", 42);
 
@@ -81,6 +83,7 @@ class GitHubDiffServiceTest {
         expectPullRequest();
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42/files?per_page=100&page=1"))
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        expectPullRequest();
 
         assertThat(service.extractDiff("acme/widget", 42)).isEmpty();
         server.verify();
@@ -99,6 +102,7 @@ class GitHubDiffServiceTest {
                 .andRespond(withSuccess("""
                         [{"filename":"deleted/Last.java","status":"removed","additions":0,"deletions":1}]
                         """, MediaType.APPLICATION_JSON));
+        expectPullRequest();
 
         List<ChangedFile> files = service.extractDiff("acme/widget", 42);
 
@@ -119,6 +123,7 @@ class GitHubDiffServiceTest {
                             + pageNumber))
                     .andRespond(withSuccess(page, MediaType.APPLICATION_JSON));
         }
+        expectPullRequest();
 
         assertThat(service.extractDiff("acme/widget", 42)).hasSize(3_000);
         server.verify();
@@ -132,6 +137,21 @@ class GitHubDiffServiceTest {
         assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("head SHA");
+        server.verify();
+    }
+
+    @Test
+    void rejectsARevisionThatChangesWhileDiffAndSourceAreBeingExtracted() {
+        server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
+                .andRespond(withSuccess("{\"head\":{\"sha\":\"old-sha\"}}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42/files?per_page=100&page=1"))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
+                .andRespond(withSuccess("{\"head\":{\"sha\":\"new-sha\"}}", MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> service.extractPullRequestDiff("acme/widget", 42))
+                .isInstanceOf(ReviewIntegrationException.class)
+                .hasMessageContaining("changed while its diff was being extracted");
         server.verify();
     }
 
@@ -199,6 +219,7 @@ class GitHubDiffServiceTest {
                         """, MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/repos/acme/widget/contents/src/Large.java?ref=head-sha"))
                 .andRespond(withSuccess("x".repeat(1_048_577), MediaType.TEXT_PLAIN));
+        expectPullRequest();
 
         List<ChangedFile> files = service.extractDiff("acme/widget", 42);
 

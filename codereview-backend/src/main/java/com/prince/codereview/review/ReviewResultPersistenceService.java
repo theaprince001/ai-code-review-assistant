@@ -1,6 +1,7 @@
 package com.prince.codereview.review;
 
 import com.prince.codereview.model.JobStatus;
+import com.prince.codereview.model.PublicationStatus;
 import com.prince.codereview.model.ReviewComment;
 import com.prince.codereview.model.ReviewJob;
 import com.prince.codereview.model.ReviewResult;
@@ -46,10 +47,20 @@ public class ReviewResultPersistenceService {
         result.setMaintainabilityScore(review.maintainabilityScore());
         result.setSummaryText(review.summaryText());
         result.setRisksText(review.risksText());
+        result.setReviewedHeadSha(review.reviewedHeadSha());
+        result.setChangedFileCount(review.changedFileCount());
+        result.setPublicationAttempts(0);
+        result.setPublicationVersion(0L);
+        if (review.reviewedHeadSha() == null || review.reviewedHeadSha().isBlank()) {
+            result.setPublicationStatus(PublicationStatus.FAILED);
+            result.setPublicationError("Reviewed commit SHA is unavailable; feedback cannot be published");
+        } else {
+            result.setPublicationStatus(PublicationStatus.PENDING);
+        }
         ReviewResult savedResult = reviewResultRepository.save(result);
 
         List<ReviewComment> comments = review.findings().stream()
-                .map(finding -> toComment(savedResult, finding))
+                .map(finding -> toComment(savedResult, finding, review))
                 .toList();
         reviewCommentRepository.saveAll(comments);
 
@@ -60,7 +71,7 @@ public class ReviewResultPersistenceService {
         reviewJobRepository.save(job);
     }
 
-    private ReviewComment toComment(ReviewResult result, ReviewFinding finding) {
+    private ReviewComment toComment(ReviewResult result, ReviewFinding finding, ReviewEngineResult review) {
         ReviewComment comment = new ReviewComment();
         comment.setReviewResult(result);
         comment.setFilePath(finding.filePath());
@@ -70,6 +81,7 @@ public class ReviewResultPersistenceService {
         comment.setTitle(finding.title());
         comment.setCategory(finding.category().name());
         comment.setMessage(finding.description());
+        comment.setInlineEligible(review.hasInlineLocation(finding));
         return comment;
     }
 }

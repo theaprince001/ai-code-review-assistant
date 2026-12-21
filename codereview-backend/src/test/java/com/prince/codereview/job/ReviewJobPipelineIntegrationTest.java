@@ -55,8 +55,12 @@ class ReviewJobPipelineIntegrationTest {
             assertThat(result.getQualityScore()).isEqualTo(77);
             assertThat(result.getSecurityScore()).isEqualTo(100);
             assertThat(result.getSummaryText()).contains("2 unique finding(s)");
+            assertThat(result.getReviewedHeadSha()).isEqualTo("head-sha");
+            assertThat(result.getPublicationStatus()).isEqualTo(com.prince.codereview.model.PublicationStatus.PENDING);
         });
         assertThat(fixture.persistedComments()).hasSize(2);
+        assertThat(fixture.persistedComments()).allSatisfy(comment ->
+                assertThat(comment.getInlineEligible()).isTrue());
         fixture.githubServer().verify();
         fixture.groqServer().verify();
     }
@@ -134,6 +138,8 @@ class ReviewJobPipelineIntegrationTest {
                         """, MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/repos/acme/widget/contents/src/Main.java?ref=head-sha"))
                 .andRespond(withSuccess("class Main {}\n", MediaType.TEXT_PLAIN));
+        server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
+                .andRespond(withSuccess("{\"head\":{\"sha\":\"head-sha\"}}", MediaType.APPLICATION_JSON));
     }
 
     private String validGroqCompletion() {

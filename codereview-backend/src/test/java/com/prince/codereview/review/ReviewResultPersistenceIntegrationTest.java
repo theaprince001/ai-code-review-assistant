@@ -88,7 +88,10 @@ class ReviewResultPersistenceIntegrationTest {
             assertThat(comment.getCategory()).isEqualTo("SECURITY");
             assertThat(comment.getTitle()).isEqualTo("Validate query input");
             assertThat(comment.getMessage()).isEqualTo("Untrusted input reaches the query.");
+            assertThat(comment.getInlineEligible()).isTrue();
         });
+        assertThat(persistedResult.getReviewedHeadSha()).isEqualTo("a".repeat(40));
+        assertThat(persistedResult.getPublicationStatus()).isEqualTo(com.prince.codereview.model.PublicationStatus.PENDING);
     }
 
     @Test
@@ -196,7 +199,8 @@ class ReviewResultPersistenceIntegrationTest {
                 ReviewFinding.Source.BOTH,
                 ReviewFinding.Category.SECURITY);
         return new ReviewEngineResult(
-                List.of(finding), 90, 85, 85, 100,
-                "Review scores from backend.", "HIGH risk at src/Main.java:12.");
+                "a".repeat(40), 1, List.of(finding), 90, 85, 85, 100,
+                "Review scores from backend.", "HIGH risk at src/Main.java:12.",
+                java.util.Set.of(new ReviewEngineResult.FindingLocation("src/Main.java", 12)));
     }
 }

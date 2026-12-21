@@ -11,3 +11,5 @@ spring:
 review:
   worker:
     enabled: false
+  feedback:
+    enabled: false

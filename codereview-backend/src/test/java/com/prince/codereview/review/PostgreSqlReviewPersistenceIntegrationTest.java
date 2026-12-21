@@ -3,6 +3,7 @@ package com.prince.codereview.review;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.prince.codereview.model.JobStatus;
+import com.prince.codereview.model.PublicationStatus;
 import com.prince.codereview.model.PullRequest;
 import com.prince.codereview.model.Repository;
 import com.prince.codereview.model.ReviewJob;
@@ -71,6 +72,8 @@ class PostgreSqlReviewPersistenceIntegrationTest {
     @Autowired
     private ReviewCommentRepository reviewCommentRepository;
     @Autowired
+    private ReviewPublicationStateService publicationStateService;
+    @Autowired
     private WebhookService webhookService;
     @Autowired
     private ObjectMapper objectMapper;
@@ -88,7 +91,7 @@ class PostgreSqlReviewPersistenceIntegrationTest {
     }
 
     @Test
-    void applicationUsesPostgresqlAndSchemaUpdateIncludesSprintThreeColumns() throws Exception {
+    void applicationUsesPostgresqlAndSchemaUpdateIncludesSprintFourColumns() throws Exception {
         try (Connection connection = dataSource.getConnection()) {
             assertThat(connection.getMetaData().getDatabaseProductName()).isEqualTo("PostgreSQL");
             assertThat(connection.getMetaData().getDatabaseProductVersion()).startsWith("16.");
@@ -98,6 +101,165 @@ class PostgreSqlReviewPersistenceIntegrationTest {
         assertThat(((Number) pathColumn.get("character_maximum_length")).intValue()).isEqualTo(1024);
         assertThat(reviewCommentColumn("title").get("is_nullable")).isEqualTo("YES");
         assertThat(reviewCommentColumn("category").get("is_nullable")).isEqualTo("YES");
+        assertThat(reviewResultColumn("publication_status").get("is_nullable")).isEqualTo("YES");
+        assertThat(reviewResultColumn("publication_version").get("is_nullable")).isEqualTo("NO");
+        assertThat(reviewResultColumn("publication_version").get("column_default").toString()).contains("0");
+        assertThat(reviewCommentPublicationColumn("inline_eligible").get("is_nullable")).isEqualTo("YES");
+    }
+
+    @Test
+    void schemaUpdatePreservesLegacyRowsAndDoesNotClaimResultsWithoutAReviewedSha() {
+        ReviewJob job = createProcessingJob(1);
+        persistenceService.persistAndComplete(job.getId(), job.getVersion(), reviewResult());
+        Long resultId = reviewResultRepository.findByReviewJobId(job.getId()).orElseThrow().getId();
+        jdbcTemplate.update("""
+                UPDATE review_results
+                SET publication_status = NULL, publication_attempts = NULL,
+                    reviewed_head_sha = NULL
+                WHERE id = ?
+                """, resultId);
+
+        var legacyResult = reviewResultRepository.findById(resultId).orElseThrow();
+
+        assertThat(legacyResult.getSummaryText()).isEqualTo("Review scores from backend.");
+        assertThat(legacyResult.getPublicationStatus()).isNull();
+        assertThat(legacyResult.getReviewedHeadSha()).isNull();
+        assertThat(legacyResult.getPublicationVersion()).isZero();
+
+        jdbcTemplate.update("UPDATE review_results SET publication_status = 'PENDING' WHERE id = ?", resultId);
+        assertThat(publicationStateService.claimNext()).isNull();
+        assertThat(reviewResultRepository.findById(resultId).orElseThrow().getPublicationAttempts()).isNull();
+    }
+
+    @Test
+    void publicationClaimAndProgressUseOptimisticVersionAndRetainPartialSuccess() {
+        ReviewJob job = createProcessingJob(1);
+        persistenceService.persistAndComplete(job.getId(), job.getVersion(), reviewResult());
+
+        ReviewPublication claimed = publicationStateService.claimNext();
+        Long progressVersion = publicationStateService.recordProgress(
+                claimed.resultId(), claimed.version(), 7001L, Map.of());
+
+        assertThatThrownBy(() -> publicationStateService.recordProgress(
+                claimed.resultId(), claimed.version(), null, Map.of()))
+                .isInstanceOf(ObjectOptimisticLockingFailureException.class);
+
+        publicationStateService.markFailed(claimed.resultId(), progressVersion,
+                "GitHub returned HTTP 422", false, false, null);
+
+        var result = reviewResultRepository.findById(claimed.resultId()).orElseThrow();
+        assertThat(result.getPublicationStatus()).isEqualTo(PublicationStatus.PARTIAL);
+        assertThat(result.getGithubIssueCommentId()).isEqualTo(7001L);
+        assertThat(reviewJobRepository.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(JobStatus.COMPLETED);
+    }
+
+    @Test
+    void retryablePartialPublicationRetainsProgressAndCanBeClaimedAgain() {
+        ReviewJob job = createProcessingJob(1);
+        persistenceService.persistAndComplete(job.getId(), job.getVersion(), reviewResult());
+        ReviewPublication firstClaim = publicationStateService.claimNext();
+        Long progressVersion = publicationStateService.recordProgress(
+                firstClaim.resultId(), firstClaim.version(), 7101L, Map.of());
+
+        publicationStateService.markFailed(firstClaim.resultId(), progressVersion,
+                "GitHub request timed out", true, false, java.time.Duration.ZERO);
+
+        ReviewPublication retry = publicationStateService.claimNext();
+        assertThat(retry).isNotNull();
+        assertThat(retry.githubIssueCommentId()).isEqualTo(7101L);
+        assertThat(retry.version()).isGreaterThan(progressVersion);
+        assertThat(reviewJobRepository.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(JobStatus.COMPLETED);
+    }
+
+    @Test
+    void successfulPublicationPersistsSummaryAndInlineGitHubIds() {
+        ReviewJob job = createProcessingJob(1);
+        persistenceService.persistAndComplete(job.getId(), job.getVersion(), reviewResult());
+        ReviewPublication claimed = publicationStateService.claimNext();
+        Long findingId = reviewCommentRepository.findByReviewResultId(claimed.resultId()).getFirst().getId();
+        Long version = publicationStateService.recordProgress(
+                claimed.resultId(), claimed.version(), 9001L, Map.of());
+        version = publicationStateService.recordProgress(
+                claimed.resultId(), version, null, Map.of(findingId, 9002L));
+
+        publicationStateService.markPublished(claimed.resultId(), version);
+
+        var result = reviewResultRepository.findById(claimed.resultId()).orElseThrow();
+        var comment = reviewCommentRepository.findById(findingId).orElseThrow();
+        assertThat(result.getPublicationStatus()).isEqualTo(PublicationStatus.PUBLISHED);
+        assertThat(result.getGithubIssueCommentId()).isEqualTo(9001L);
+        assertThat(result.getPublishedAt()).isNotNull();
+        assertThat(comment.getGithubReviewCommentId()).isEqualTo(9002L);
+        assertThat(reviewJobRepository.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(JobStatus.COMPLETED);
+    }
+
+    @Test
+    void publicationClaimsAreDistinctAcrossConcurrentWorkers() throws Exception {
+        ReviewJob firstJob = createProcessingJob(1);
+        ReviewJob secondJob = createProcessingJob(1);
+        persistenceService.persistAndComplete(firstJob.getId(), firstJob.getVersion(), reviewResult());
+        persistenceService.persistAndComplete(secondJob.getId(), secondJob.getVersion(), reviewResult());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            Future<ReviewPublication> first = executor.submit(() -> {
+                if (!start.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Claim timed out");
+                return publicationStateService.claimNext();
+            });
+            Future<ReviewPublication> second = executor.submit(() -> {
+                if (!start.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Claim timed out");
+                return publicationStateService.claimNext();
+            });
+            start.countDown();
+            ReviewPublication firstClaim = first.get(10, TimeUnit.SECONDS);
+            ReviewPublication secondClaim = second.get(10, TimeUnit.SECONDS);
+
+            assertThat(firstClaim).isNotNull();
+            assertThat(secondClaim).isNotNull();
+            assertThat(secondClaim.resultId()).isNotEqualTo(firstClaim.resultId());
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            executor.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void stalePublicationRecoveryInvalidatesTheOldWorkerVersion() {
+        ReviewJob job = createProcessingJob(1);
+        persistenceService.persistAndComplete(job.getId(), job.getVersion(), reviewResult());
+        ReviewPublication claimed = publicationStateService.claimNext();
+        jdbcTemplate.update("UPDATE review_results SET publication_locked_at = ? WHERE id = ?",
+                LocalDateTime.now().minusMinutes(11), claimed.resultId());
+
+        assertThat(publicationStateService.recoverStalePublications()).isEqualTo(1);
+        var result = reviewResultRepository.findById(claimed.resultId()).orElseThrow();
+
+        assertThat(result.getPublicationStatus()).isEqualTo(PublicationStatus.PENDING);
+        assertThat(result.getPublicationVersion()).isEqualTo(claimed.version() + 1);
+        assertThatThrownBy(() -> publicationStateService.recordProgress(
+                claimed.resultId(), claimed.version(), 8001L, Map.of()))
+                .isInstanceOf(ObjectOptimisticLockingFailureException.class);
+    }
+
+    @Test
+    void publicationRetryCeilingStopsAfterThreeAttemptsWithoutReopeningTheReviewJob() {
+        ReviewJob job = createProcessingJob(1);
+        persistenceService.persistAndComplete(job.getId(), job.getVersion(), reviewResult());
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            ReviewPublication claimed = publicationStateService.claimNext();
+            assertThat(claimed).isNotNull();
+            publicationStateService.markFailed(claimed.resultId(), claimed.version(),
+                    "GitHub API timed out", true, false, null);
+            jdbcTemplate.update("UPDATE review_results SET publication_next_attempt_at = ? WHERE id = ?",
+                    LocalDateTime.now().minusSeconds(1), claimed.resultId());
+        }
+
+        var result = reviewResultRepository.findByReviewJobId(job.getId()).orElseThrow();
+        assertThat(result.getPublicationAttempts()).isEqualTo(3);
+        assertThat(result.getPublicationStatus()).isEqualTo(PublicationStatus.FAILED);
+        assertThat(reviewJobRepository.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(JobStatus.COMPLETED);
     }
 
     @Test
@@ -270,6 +432,26 @@ class PostgreSqlReviewPersistenceIntegrationTest {
                 """, columnName);
     }
 
+    private Map<String, Object> reviewResultColumn(String columnName) {
+        return jdbcTemplate.queryForMap("""
+                SELECT is_nullable, column_default
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'review_results'
+                  AND column_name = ?
+                """, columnName);
+    }
+
+    private Map<String, Object> reviewCommentPublicationColumn(String columnName) {
+        return jdbcTemplate.queryForMap("""
+                SELECT is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'review_comments'
+                  AND column_name = ?
+                """, columnName);
+    }
+
     private PullRequestFixture createPullRequest() {
         String unique = UUID.randomUUID().toString();
         User user = new User();
@@ -325,8 +507,9 @@ class PostgreSqlReviewPersistenceIntegrationTest {
                 ReviewFinding.Source.BOTH,
                 ReviewFinding.Category.SECURITY);
         return new ReviewEngineResult(
-                List.of(finding), 90, 85, 85, 100,
-                "Review scores from backend.", "HIGH risk at src/Main.java:12.");
+                "a".repeat(40), 1, List.of(finding), 90, 85, 85, 100,
+                "Review scores from backend.", "HIGH risk at src/Main.java:12.",
+                java.util.Set.of(new ReviewEngineResult.FindingLocation("src/Main.java", 12)));
     }
 
     private record PullRequestFixture(Long repositoryId, Long pullRequestId) {

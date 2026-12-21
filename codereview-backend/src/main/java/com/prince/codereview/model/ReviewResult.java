@@ -37,6 +37,38 @@ public class ReviewResult {
     @Column(name = "risks_text", length = 4000)
     private String risksText;
 
+    @Column(name = "reviewed_head_sha", length = 64)
+    private String reviewedHeadSha;
+
+    @Column(name = "changed_file_count")
+    private Integer changedFileCount;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "publication_status", length = 16)
+    private PublicationStatus publicationStatus;
+
+    @Column(name = "publication_attempts")
+    private Integer publicationAttempts = 0;
+
+    @Column(name = "publication_locked_at")
+    private LocalDateTime publicationLockedAt;
+
+    @Column(name = "publication_next_attempt_at")
+    private LocalDateTime publicationNextAttemptAt;
+
+    @Column(name = "publication_error", length = 1000)
+    private String publicationError;
+
+    @Column(name = "github_issue_comment_id")
+    private Long githubIssueCommentId;
+
+    @Version
+    @Column(name = "publication_version", nullable = false, columnDefinition = "bigint default 0")
+    private Long publicationVersion;
+
+    @Column(name = "published_at")
+    private LocalDateTime publishedAt;
+
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

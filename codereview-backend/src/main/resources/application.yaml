@@ -28,6 +28,7 @@ spring:
 github:
   api-base: ${GITHUB_API_BASE:https://api.github.com}
   token: ${GITHUB_TOKEN:}
+  pat-encryption-key: ${GITHUB_PAT_ENCRYPTION_KEY:}
   timeout-seconds: ${GITHUB_TIMEOUT_SECONDS:30}
 
 groq:

@@ -40,6 +40,12 @@ public class ReviewComment {
     @Column(nullable = false, length = 2000)
     private String message;
 
+    @Column(name = "inline_eligible")
+    private Boolean inlineEligible;
+
+    @Column(name = "github_review_comment_id")
+    private Long githubReviewCommentId;
+
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

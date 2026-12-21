@@ -21,12 +21,13 @@ public class ReviewPipelineService {
     }
 
     public ReviewPipelineResult review(String repositoryFullName, int pullRequestNumber) {
-        List<ChangedFile> changedFiles = gitHubDiffService.extractDiff(repositoryFullName, pullRequestNumber);
+        PullRequestDiff diff = gitHubDiffService.extractPullRequestDiff(repositoryFullName, pullRequestNumber);
+        List<ChangedFile> changedFiles = diff.changedFiles();
         if (changedFiles.isEmpty()) {
-            return new ReviewPipelineResult(List.of(), List.of(), List.of());
+            return new ReviewPipelineResult(diff.headSha(), List.of(), List.of(), List.of());
         }
         List<ReviewFinding> staticFindings = staticAnalysisService.analyze(changedFiles);
         List<ReviewFinding> aiFindings = aiReviewService.review(changedFiles);
-        return new ReviewPipelineResult(changedFiles, staticFindings, aiFindings);
+        return new ReviewPipelineResult(diff.headSha(), changedFiles, staticFindings, aiFindings);
     }
 }
