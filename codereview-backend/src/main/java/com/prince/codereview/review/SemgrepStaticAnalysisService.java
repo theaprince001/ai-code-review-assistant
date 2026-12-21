@@ -137,9 +137,14 @@ public class SemgrepStaticAnalysisService {
             JsonNode extra = result.path("extra");
             JsonNode messageNode = extra.path("message");
             JsonNode severityNode = extra.path("severity");
+            JsonNode metadataNode = extra.path("metadata");
+            JsonNode categoryNode = metadataNode.path("category");
             JsonNode lineNode = result.path("start").path("line");
             if (!result.isObject() || !pathNode.isTextual() || !ruleIdNode.isTextual()
                     || !extra.isObject() || !messageNode.isTextual() || !severityNode.isTextual()
+                    || (!metadataNode.isMissingNode() && !metadataNode.isNull() && !metadataNode.isObject())
+                    || (metadataNode.isObject() && !categoryNode.isMissingNode()
+                    && !categoryNode.isNull() && !categoryNode.isTextual())
                     || !lineNode.isIntegralNumber() || !lineNode.canConvertToInt()) {
                 throw new ReviewIntegrationException("Semgrep returned an invalid finding");
             }
@@ -162,7 +167,8 @@ public class SemgrepStaticAnalysisService {
                     mapSeverity(severityNode.asText()),
                     ruleId,
                     message,
-                    ReviewFinding.Source.STATIC_ANALYSIS));
+                    ReviewFinding.Source.STATIC_ANALYSIS,
+                    mapCategory(categoryNode)));
         }
         return List.copyOf(findings);
     }
@@ -198,6 +204,17 @@ public class SemgrepStaticAnalysisService {
             case "WARNING", "MEDIUM" -> ReviewFinding.Severity.MEDIUM;
             case "INFO", "LOW" -> ReviewFinding.Severity.LOW;
             default -> throw new ReviewIntegrationException("Semgrep returned an unsupported finding severity");
+        };
+    }
+
+    private ReviewFinding.Category mapCategory(JsonNode value) {
+        if (!value.isTextual()) {
+            return ReviewFinding.Category.CODE_QUALITY;
+        }
+        return switch (value.asText().toLowerCase(Locale.ROOT)) {
+            case "security" -> ReviewFinding.Category.SECURITY;
+            case "maintainability" -> ReviewFinding.Category.MAINTAINABILITY;
+            default -> ReviewFinding.Category.CODE_QUALITY;
         };
     }
 

@@ -19,7 +19,7 @@ public class ReviewComment {
     @JoinColumn(name = "review_result_id", nullable = false)
     private ReviewResult reviewResult;
 
-    @Column(name = "file_path", nullable = false)
+    @Column(name = "file_path", nullable = false, length = 1024)
     private String filePath;
 
     @Column(name = "line_number")
@@ -30,6 +30,12 @@ public class ReviewComment {
 
     @Column(nullable = false)
     private String source;
+
+    @Column(length = 200)
+    private String title;
+
+    @Column(length = 32)
+    private String category;
 
     @Column(nullable = false, length = 2000)
     private String message;

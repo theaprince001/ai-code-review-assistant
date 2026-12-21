@@ -6,7 +6,18 @@ public record ReviewFinding(
         Severity severity,
         String title,
         String description,
-        Source source) {
+        Source source,
+        Category category) {
+
+    public ReviewFinding(
+            String filePath,
+            Integer lineNumber,
+            Severity severity,
+            String title,
+            String description,
+            Source source) {
+        this(filePath, lineNumber, severity, title, description, source, Category.CODE_QUALITY);
+    }
 
     public enum Severity {
         CRITICAL,
@@ -18,6 +29,13 @@ public record ReviewFinding(
 
     public enum Source {
         STATIC_ANALYSIS,
-        AI
+        AI,
+        BOTH
+    }
+
+    public enum Category {
+        SECURITY,
+        CODE_QUALITY,
+        MAINTAINABILITY
     }
 }

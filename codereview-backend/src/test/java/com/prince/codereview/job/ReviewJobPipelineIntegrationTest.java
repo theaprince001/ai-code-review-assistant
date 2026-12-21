@@ -4,12 +4,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.prince.codereview.model.JobStatus;
 import com.prince.codereview.model.PullRequest;
 import com.prince.codereview.model.Repository;
+import com.prince.codereview.model.ReviewComment;
 import com.prince.codereview.model.ReviewJob;
+import com.prince.codereview.model.ReviewResult;
 import com.prince.codereview.model.User;
+import com.prince.codereview.repository.ReviewCommentRepository;
 import com.prince.codereview.repository.ReviewJobRepository;
+import com.prince.codereview.repository.ReviewResultRepository;
 import com.prince.codereview.review.GitHubDiffService;
 import com.prince.codereview.review.GroqAIReviewService;
+import com.prince.codereview.review.ReviewEngineService;
 import com.prince.codereview.review.ReviewPipelineService;
+import com.prince.codereview.review.ReviewResultPersistenceService;
 import com.prince.codereview.review.SemgrepCommandRunner;
 import com.prince.codereview.review.SemgrepStaticAnalysisService;
 import org.junit.jupiter.api.Test;
@@ -23,6 +29,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 
 import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,6 +51,12 @@ class ReviewJobPipelineIntegrationTest {
         assertThat(fixture.job().getAttempts()).isEqualTo(1);
         assertThat(fixture.job().getCompletedAt()).isNotNull();
         assertThat(fixture.job().getLastError()).isNull();
+        assertThat(fixture.persistedResults()).singleElement().satisfies(result -> {
+            assertThat(result.getQualityScore()).isEqualTo(77);
+            assertThat(result.getSecurityScore()).isEqualTo(100);
+            assertThat(result.getSummaryText()).contains("2 unique finding(s)");
+        });
+        assertThat(fixture.persistedComments()).hasSize(2);
         fixture.githubServer().verify();
         fixture.groqServer().verify();
     }
@@ -57,6 +71,8 @@ class ReviewJobPipelineIntegrationTest {
         assertThat(fixture.job().getAttempts()).isEqualTo(1);
         assertThat(fixture.job().getLockedAt()).isNull();
         assertThat(fixture.job().getLastError()).isEqualTo("Groq API request failed with HTTP 503");
+        assertThat(fixture.persistedResults()).isEmpty();
+        assertThat(fixture.persistedComments()).isEmpty();
         fixture.githubServer().verify();
         fixture.groqServer().verify();
     }
@@ -76,9 +92,7 @@ class ReviewJobPipelineIntegrationTest {
         } else {
             groqServer.expect(requestTo("https://groq.test/openai/v1/chat/completions"))
                     .andExpect(jsonPath("$.response_format.type").value("json_object"))
-                    .andRespond(withSuccess("""
-                            {"choices":[{"message":{"content":"{\\"findings\\":[{\\"filePath\\":\\"src/Main.java\\",\\"lineNumber\\":1,\\"severity\\":\\"HIGH\\",\\"title\\":\\"Review\\",\\"description\\":\\"Potential defect\\"}]}"}}]}
-                            """, MediaType.APPLICATION_JSON));
+                    .andRespond(withSuccess(validGroqCompletion(), MediaType.APPLICATION_JSON));
         }
 
         SemgrepCommandRunner semgrep = (arguments, workingDirectory, timeout) ->
@@ -96,9 +110,18 @@ class ReviewJobPipelineIntegrationTest {
 
         ReviewJob job = createJob();
         ReviewJobRepository jobRepository = createJobRepository(job);
+        List<ReviewResult> persistedResults = new java.util.ArrayList<>();
+        List<ReviewComment> persistedComments = new java.util.ArrayList<>();
+        ReviewResultRepository resultRepository = createResultRepository(persistedResults);
+        ReviewCommentRepository commentRepository = createCommentRepository(persistedComments);
         TransactionTemplate transactions = new TransactionTemplate(new NoopTransactionManager());
-        ReviewJobWorker worker = new ReviewJobWorker(jobRepository, transactions, pipeline);
-        return new Fixture(job, worker, githubServer, groqServer);
+        ReviewJobWorker worker = new ReviewJobWorker(
+                jobRepository,
+                transactions,
+                pipeline,
+                new ReviewEngineService(),
+                new ReviewResultPersistenceService(jobRepository, resultRepository, commentRepository));
+        return new Fixture(job, worker, githubServer, groqServer, persistedResults, persistedComments);
     }
 
     private void expectGitHubDiff(MockRestServiceServer server) {
@@ -113,13 +136,57 @@ class ReviewJobPipelineIntegrationTest {
                 .andRespond(withSuccess("class Main {}\n", MediaType.TEXT_PLAIN));
     }
 
+    private String validGroqCompletion() {
+        ObjectMapper mapper = new ObjectMapper();
+        String findings = mapper.valueToTree(Map.of("findings", List.of(Map.of(
+                "filePath", "src/Main.java",
+                "lineNumber", 1,
+                "severity", "HIGH",
+                "category", "CODE_QUALITY",
+                "title", "Review",
+                "description", "Potential defect")))).toString();
+        return mapper.valueToTree(Map.of("choices", List.of(Map.of(
+                "message", Map.of("content", findings))))).toString();
+    }
+
     private ReviewJobRepository createJobRepository(ReviewJob job) {
         return (ReviewJobRepository) Proxy.newProxyInstance(
                 ReviewJobRepository.class.getClassLoader(),
                 new Class<?>[]{ReviewJobRepository.class},
                 (proxy, method, arguments) -> switch (method.getName()) {
                     case "findNextPendingJob" -> Optional.of(job);
+                    case "findById" -> Optional.of(job);
                     case "save" -> arguments[0];
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+    }
+
+    private ReviewResultRepository createResultRepository(List<ReviewResult> savedResults) {
+        return (ReviewResultRepository) Proxy.newProxyInstance(
+                ReviewResultRepository.class.getClassLoader(),
+                new Class<?>[]{ReviewResultRepository.class},
+                (proxy, method, arguments) -> switch (method.getName()) {
+                    case "existsByReviewJobId" -> false;
+                    case "save" -> {
+                        ReviewResult result = (ReviewResult) arguments[0];
+                        result.setId(1L);
+                        savedResults.add(result);
+                        yield result;
+                    }
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+    }
+
+    private ReviewCommentRepository createCommentRepository(List<ReviewComment> savedComments) {
+        return (ReviewCommentRepository) Proxy.newProxyInstance(
+                ReviewCommentRepository.class.getClassLoader(),
+                new Class<?>[]{ReviewCommentRepository.class},
+                (proxy, method, arguments) -> switch (method.getName()) {
+                    case "saveAll" -> {
+                        Iterable<?> comments = (Iterable<?>) arguments[0];
+                        comments.forEach(comment -> savedComments.add((ReviewComment) comment));
+                        yield comments;
+                    }
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
     }
@@ -147,7 +214,9 @@ class ReviewJobPipelineIntegrationTest {
             ReviewJob job,
             ReviewJobWorker worker,
             MockRestServiceServer githubServer,
-            MockRestServiceServer groqServer) {
+            MockRestServiceServer groqServer,
+            List<ReviewResult> persistedResults,
+            List<ReviewComment> persistedComments) {
     }
 
     private static final class NoopTransactionManager implements PlatformTransactionManager {

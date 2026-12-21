@@ -3,8 +3,11 @@ package com.prince.codereview.job;
 import com.prince.codereview.model.JobStatus;
 import com.prince.codereview.model.ReviewJob;
 import com.prince.codereview.repository.ReviewJobRepository;
+import com.prince.codereview.review.ReviewEngineResult;
+import com.prince.codereview.review.ReviewEngineService;
 import com.prince.codereview.review.ReviewPipelineResult;
 import com.prince.codereview.review.ReviewPipelineService;
+import com.prince.codereview.review.ReviewResultPersistenceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -29,6 +32,8 @@ public class ReviewJobWorker {
     private final ReviewJobRepository reviewJobRepository;
     private final TransactionTemplate transactionTemplate;
     private final ReviewPipelineService reviewPipelineService;
+    private final ReviewEngineService reviewEngineService;
+    private final ReviewResultPersistenceService reviewResultPersistenceService;
 
     @Scheduled(fixedDelay = 10_000)
     public void processNextJob() {
@@ -36,12 +41,14 @@ public class ReviewJobWorker {
         if (claimedJob == null) return;
 
         try {
-            ReviewPipelineResult result = reviewPipelineService.review(
+            ReviewPipelineResult pipelineResult = reviewPipelineService.review(
                     claimedJob.repositoryFullName(), claimedJob.pullRequestNumber());
-            markCompleted(claimedJob.job());
+            ReviewEngineResult result = reviewEngineService.evaluate(pipelineResult);
+            reviewResultPersistenceService.persistAndComplete(
+                    claimedJob.job().getId(), claimedJob.job().getVersion(), result);
             log.info("Job {} completed: {} changed files, {} static findings, {} AI findings",
-                    claimedJob.job().getId(), result.changedFiles().size(),
-                    result.staticFindings().size(), result.aiFindings().size());
+                    claimedJob.job().getId(), pipelineResult.changedFiles().size(),
+                    pipelineResult.staticFindings().size(), pipelineResult.aiFindings().size());
         } catch (OptimisticLockingFailureException e) {
             log.warn("Job {} was reclaimed by recovery while we were processing it — "
                     + "discarding our result to avoid clobbering the new worker's outcome", claimedJob.job().getId());
@@ -71,17 +78,6 @@ public class ReviewJobWorker {
                     saved.getId(), saved.getAttempts(), MAX_ATTEMPTS);
             return new ClaimedJob(saved, repositoryFullName, pullRequestNumber);
         });
-    }
-
-    // ---- Transaction 2a: complete ----
-    private void markCompleted(ReviewJob job) {
-        transactionTemplate.executeWithoutResult(status -> {
-            job.setStatus(JobStatus.COMPLETED);
-            job.setCompletedAt(LocalDateTime.now());
-            job.setLockedAt(null);
-            reviewJobRepository.save(job);
-        });
-        log.info("Job {} completed", job.getId());
     }
 
     // ---- Transaction 2b: fail or requeue ----

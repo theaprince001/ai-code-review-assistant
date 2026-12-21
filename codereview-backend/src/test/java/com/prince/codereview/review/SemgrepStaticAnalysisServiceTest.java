@@ -98,6 +98,25 @@ class SemgrepStaticAnalysisServiceTest {
     }
 
     @Test
+    void classifiesSemgrepFindingsUsingRuleMetadata() {
+        commandRunner.handler = invocation -> output(0, """
+                {"results":[
+                  {"check_id":"security.rule","path":"src/Main.java","start":{"line":1},
+                   "extra":{"severity":"ERROR","message":"Unsafe operation.",
+                            "metadata":{"category":"security"}}},
+                  {"check_id":"maintainability.rule","path":"src/Main.java","start":{"line":2},
+                   "extra":{"severity":"WARNING","message":"Hard to maintain.",
+                            "metadata":{"category":"maintainability"}}}],
+                 "errors":[]}
+                """);
+
+        List<ReviewFinding> findings = service.analyze(List.of(changedSource()));
+
+        assertThat(findings).extracting(ReviewFinding::category)
+                .containsExactly(ReviewFinding.Category.SECURITY, ReviewFinding.Category.MAINTAINABILITY);
+    }
+
+    @Test
     void skipsSemgrepWhenThereAreNoScannableFiles() {
         assertThat(service.analyze(List.of(
                 new ChangedFile("deleted/Old.java", "removed", 0, 10, null, null),

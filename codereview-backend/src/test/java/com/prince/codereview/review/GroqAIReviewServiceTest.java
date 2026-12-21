@@ -39,14 +39,15 @@ class GroqAIReviewServiceTest {
     void requestsJsonModeAndParsesStructuredFindings() {
         expectCompletion(validCompletion("""
                 {"findings":[{"filePath":"src/Main.java","lineNumber":4,"severity":"HIGH",
-                "title":"Unsafe query","description":"The query concatenates untrusted input."}]}
+                "category":"SECURITY","title":"Unsafe query","description":"The query concatenates untrusted input."}]}
                 """));
 
         List<ReviewFinding> findings = service.review(List.of(changedFile()));
 
         assertThat(findings).containsExactly(new ReviewFinding(
                 "src/Main.java", 4, ReviewFinding.Severity.HIGH,
-                "Unsafe query", "The query concatenates untrusted input.", ReviewFinding.Source.AI));
+                "Unsafe query", "The query concatenates untrusted input.", ReviewFinding.Source.AI,
+                ReviewFinding.Category.SECURITY));
         server.verify();
     }
 
@@ -109,10 +110,28 @@ class GroqAIReviewServiceTest {
     @Test
     void rejectsUnsupportedSeverities() {
         expectCompletion(validCompletion("{\"findings\":[{\"filePath\":\"src/Main.java\","
-                + "\"lineNumber\":1,\"severity\":\"URGENT\",\"title\":\"x\",\"description\":\"y\"}]}"));
+                + "\"lineNumber\":1,\"severity\":\"URGENT\",\"category\":\"SECURITY\","
+                + "\"title\":\"x\",\"description\":\"y\"}]}"));
         assertThatThrownBy(() -> service.review(List.of(changedFile())))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("unsupported finding severity");
+        server.verify();
+    }
+
+    @Test
+    void rejectsMissingOrUnsupportedCategories() {
+        expectCompletion(validCompletion("{\"findings\":[{\"filePath\":\"src/Main.java\","
+                + "\"lineNumber\":1,\"severity\":\"HIGH\",\"title\":\"x\",\"description\":\"y\"}]}"));
+        expectCompletion(validCompletion("{\"findings\":[{\"filePath\":\"src/Main.java\","
+                + "\"lineNumber\":1,\"severity\":\"HIGH\",\"category\":\"PERFORMANCE\","
+                + "\"title\":\"x\",\"description\":\"y\"}]}"));
+
+        assertThatThrownBy(() -> service.review(List.of(changedFile())))
+                .isInstanceOf(ReviewIntegrationException.class)
+                .hasMessageContaining("invalid review finding");
+        assertThatThrownBy(() -> service.review(List.of(changedFile())))
+                .isInstanceOf(ReviewIntegrationException.class)
+                .hasMessageContaining("unsupported finding category");
         server.verify();
     }
 
