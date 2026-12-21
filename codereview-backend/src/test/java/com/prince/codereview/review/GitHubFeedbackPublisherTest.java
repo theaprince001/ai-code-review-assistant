@@ -42,7 +42,7 @@ class GitHubFeedbackPublisherTest {
                 builder.build(), new GitHubPatEncryptionService(ENCRYPTION_KEY));
         String encryptedPat = new GitHubPatEncryptionService(ENCRYPTION_KEY).encrypt(PAT);
         review = new ReviewPublication(7L, 0L, SHA, 2, "Review completed.",
-                82, 80, 75, 91, "acme/widget", 42, "reviewer", encryptedPat, null,
+                82, 80, 75, 91, "acme/widget", 42, 501L, "reviewer", encryptedPat, null,
                 List.of(new ReviewPublication.Finding(11L, "src/Main.java", 12,
                                 "HIGH", "BOTH", "Validate input", "Untrusted input reaches the query.", true, null),
                         new ReviewPublication.Finding(12L, "src/Old.java", null,
@@ -140,7 +140,7 @@ class GitHubFeedbackPublisherTest {
     @Test
     void doesNotCreateAnInlineCommentForADeletedOrUnchangedLocation() {
         ReviewPublication summaryOnly = new ReviewPublication(7L, 0L, SHA, 2, "Review completed.",
-                82, 80, 75, 91, "acme/widget", 42, "reviewer", review.encryptedPat(), null,
+                82, 80, 75, 91, "acme/widget", 42, 501L, "reviewer", review.encryptedPat(), null,
                 List.of(new ReviewPublication.Finding(11L, "src/Old.java", 12,
                         "HIGH", "AI", "Not in diff",
                         "API_KEY=example-placeholder; GITHUB_TOKEN=synthetic-token; client_secret=synthetic-secret; "
@@ -207,7 +207,7 @@ class GitHubFeedbackPublisherTest {
     @Test
     void emptyFindingsAreDescribedWithoutClaimingThePullRequestIsDefectFree() {
         ReviewPublication emptyReview = new ReviewPublication(8L, 0L, SHA, 0, "No findings were reported.",
-                100, 100, 100, 100, "acme/widget", 42, "reviewer", review.encryptedPat(), null, List.of());
+                100, 100, 100, 100, "acme/widget", 42, 501L, "reviewer", review.encryptedPat(), null, List.of());
         expectUserAndPullRequest();
         expectIssueComments("[]");
         expectPullRequest();
@@ -239,7 +239,7 @@ class GitHubFeedbackPublisherTest {
     @Test
     void marksAChangedHeadAsSupersededBeforePublishingFeedback() {
         server.expect(requestTo("https://github.test/user"))
-                .andRespond(withSuccess("{\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"id\":501,\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
                 .andRespond(withSuccess(pullRequestJson("different-sha", "open"), MediaType.APPLICATION_JSON));
 
@@ -268,7 +268,7 @@ class GitHubFeedbackPublisherTest {
         ReviewPublication legacyReview = new ReviewPublication(
                 review.resultId(), review.version(), null, review.changedFileCount(), review.summaryText(),
                 review.overallScore(), review.qualityScore(), review.securityScore(), review.maintainabilityScore(),
-                review.repositoryFullName(), review.pullRequestNumber(), review.githubUsername(),
+                review.repositoryFullName(), review.pullRequestNumber(), review.githubUserId(), review.githubUsername(),
                 review.encryptedPat(), null, review.findings());
 
         assertThatThrownBy(() -> publisher.openSession(legacyReview))
@@ -281,7 +281,7 @@ class GitHubFeedbackPublisherTest {
     @Test
     void treatsClosedPullRequestsAndInvalidCredentialsAsPermanentFailures() {
         server.expect(requestTo("https://github.test/user"))
-                .andRespond(withSuccess("{\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"id\":501,\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
                 .andRespond(withSuccess(pullRequestJson(SHA, "closed"), MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/user"))
@@ -300,7 +300,7 @@ class GitHubFeedbackPublisherTest {
     @Test
     void rejectsPullRequestsFromAnotherRepository() {
         server.expect(requestTo("https://github.test/user"))
-                .andRespond(withSuccess("{\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"id\":501,\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
                 .andRespond(withSuccess("""
                         {"number":42,"state":"open","base":{"repo":{"full_name":"someone-else/widget"}},
@@ -350,7 +350,7 @@ class GitHubFeedbackPublisherTest {
         server.expect(requestTo("https://github.test/user"))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/user"))
-                .andRespond(withSuccess("{\"login\":\"different-account\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"id\":502,\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
         assertThatThrownBy(() -> publisher.openSession(review))
                 .isInstanceOf(GitHubFeedbackException.class)
                 .hasMessage("GitHub API request timed out or failed");
@@ -367,7 +367,7 @@ class GitHubFeedbackPublisherTest {
     private void expectUserAndPullRequest() {
         server.expect(requestTo("https://github.test/user"))
                 .andExpect(header("Authorization", "Bearer " + PAT))
-                .andRespond(withSuccess("{\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"id\":501,\"login\":\"reviewer\"}", MediaType.APPLICATION_JSON));
         expectPullRequest();
     }
 

@@ -8,6 +8,26 @@ spring:
     hibernate:
       ddl-auto: create-drop
     show-sql: false
+    open-in-view: false
+security:
+  jwt:
+    secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+    access-token-ttl: PT15M
+github:
+  pat-encryption-key: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+app:
+  cors:
+    allowed-origins: http://localhost:5173
+  rate-limit:
+    max-buckets: 10000
+    registration-limit: 1000
+    registration-window: PT1M
+    login-limit: 1000
+    login-window: PT1M
+    api-limit: 1000
+    api-window: PT1M
+    credential-limit: 1000
+    credential-window: PT1M
 review:
   worker:
     enabled: false

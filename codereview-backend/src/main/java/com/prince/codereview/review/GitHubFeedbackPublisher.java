@@ -67,8 +67,10 @@ public class GitHubFeedbackPublisher {
 
         try {
             JsonNode currentUser = getJson(token, "/user");
+            JsonNode id = currentUser.path("id");
             JsonNode login = currentUser.path("login");
-            if (!login.isTextual() || !login.asText().equalsIgnoreCase(review.githubUsername())) {
+            if (!id.isIntegralNumber() || !id.canConvertToLong() || review.githubUserId() == null
+                    || id.asLong() != review.githubUserId() || !login.isTextual() || login.asText().isBlank()) {
                 throw permanent("Stored GitHub PAT does not belong to the repository owner account");
             }
             RepositoryCoordinates repository = RepositoryCoordinates.parse(review.repositoryFullName());

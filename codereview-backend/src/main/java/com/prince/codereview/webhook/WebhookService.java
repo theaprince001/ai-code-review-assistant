@@ -20,13 +20,16 @@ public class WebhookService {
     private final PullRequestRepository pullRequestRepository;
     private final ReviewJobRepository reviewJobRepository;
 
-    public enum Result { CREATED, DUPLICATE }
+    public enum Result { CREATED, DUPLICATE, INACTIVE }
 
     @Transactional
     public Result createJobIfAbsent(Long repositoryId, String deliveryId, JsonNode prNode) {
-        Repository repository = repositoryRepository.findById(repositoryId)
+        Repository repository = repositoryRepository.findByIdForUpdate(repositoryId)
                 .orElseThrow(() -> new IllegalStateException(
                         "Repository vanished mid-request: " + repositoryId));
+        if (!repository.isActive()) {
+            return Result.INACTIVE;
+        }
 
         int prNumber = prNode.get("number").asInt();
         String title = prNode.get("title").asText();
@@ -49,10 +52,10 @@ public class WebhookService {
 
         int inserted = reviewJobRepository.insertJobIfAbsent(pr.getId(), deliveryId);
         if (inserted == 0) {
-            log.info("Duplicate delivery {} ignored", deliveryId);
+            log.info("Duplicate webhook event ignored for repository {} PR #{}", repositoryId, prNumber);
             return Result.DUPLICATE;
         }
-        log.info("Created job for delivery {} PR #{}", deliveryId, prNumber);
+        log.info("Created review job for repository {} PR #{}", repositoryId, prNumber);
         return Result.CREATED;
     }
 }

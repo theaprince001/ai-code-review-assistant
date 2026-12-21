@@ -2,7 +2,6 @@ package com.prince.codereview.review;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -30,40 +29,40 @@ public class GitHubDiffService {
     private static final MediaType GITHUB_RAW = MediaType.parseMediaType("application/vnd.github.raw+json");
 
     private final RestClient restClient;
-    private final String token;
 
-    public GitHubDiffService(
-            @Qualifier("githubRestClient") RestClient restClient,
-            @Value("${github.token:}") String token) {
+    public GitHubDiffService(@Qualifier("githubRestClient") RestClient restClient) {
         this.restClient = restClient;
-        this.token = token == null ? "" : token.trim();
     }
 
-    public List<ChangedFile> extractDiff(String repositoryFullName, int pullRequestNumber) {
-        return extractPullRequestDiff(repositoryFullName, pullRequestNumber).changedFiles();
+    public List<ChangedFile> extractDiff(String repositoryFullName, int pullRequestNumber, String token) {
+        return extractPullRequestDiff(repositoryFullName, pullRequestNumber, token).changedFiles();
     }
 
-    public PullRequestDiff extractPullRequestDiff(String repositoryFullName, int pullRequestNumber) {
+    public PullRequestDiff extractPullRequestDiff(String repositoryFullName, int pullRequestNumber, String token) {
         if (pullRequestNumber <= 0) {
             throw new IllegalArgumentException("Pull request number must be positive");
         }
+        if (token == null || token.isBlank()) {
+            throw new ReviewIntegrationException("A connected GitHub account is required to review this repository");
+        }
         RepositoryCoordinates repository = RepositoryCoordinates.parse(repositoryFullName);
-        String headSha = getHeadSha(repository, pullRequestNumber);
-        List<FileChange> fileChanges = loadFileChanges(repository, pullRequestNumber);
+        String headSha = getHeadSha(repository, pullRequestNumber, token);
+        List<FileChange> fileChanges = loadFileChanges(repository, pullRequestNumber, token);
         List<ChangedFile> changedFiles = new ArrayList<>(fileChanges.size());
         for (FileChange file : fileChanges) {
-            String source = "removed".equals(file.status()) ? null : loadSource(repository, file.path(), headSha);
+            String source = "removed".equals(file.status()) ? null : loadSource(repository, file.path(), headSha, token);
             changedFiles.add(new ChangedFile(
                     file.path(), file.status(), file.additions(), file.deletions(), file.patch(), source));
         }
-        if (!headSha.equals(getHeadSha(repository, pullRequestNumber))) {
+        if (!headSha.equals(getHeadSha(repository, pullRequestNumber, token))) {
             throw new ReviewIntegrationException("GitHub pull request changed while its diff was being extracted");
         }
         return new PullRequestDiff(headSha, changedFiles);
     }
 
-    private String getHeadSha(RepositoryCoordinates repository, int pullRequestNumber) {
+    private String getHeadSha(RepositoryCoordinates repository, int pullRequestNumber, String token) {
         JsonNode pullRequest = getJson(
+                token,
                 "/repos/{owner}/{repo}/pulls/{number}",
                 repository.owner(), repository.name(), pullRequestNumber);
         JsonNode headShaNode = pullRequest.path("head").path("sha");
@@ -73,10 +72,11 @@ public class GitHubDiffService {
         return headShaNode.asText();
     }
 
-    private List<FileChange> loadFileChanges(RepositoryCoordinates repository, int pullRequestNumber) {
+    private List<FileChange> loadFileChanges(RepositoryCoordinates repository, int pullRequestNumber, String token) {
         List<FileChange> files = new ArrayList<>();
         for (int page = 1; page <= MAX_PAGES; page++) {
             JsonNode response = getJson(
+                    token,
                     "/repos/{owner}/{repo}/pulls/{number}/files?per_page={perPage}&page={page}",
                     repository.owner(), repository.name(), pullRequestNumber, PAGE_SIZE, page);
             if (!response.isArray()) {
@@ -122,7 +122,7 @@ public class GitHubDiffService {
         return new FileChange(path, status, additions.asInt(), deletions.asInt(), patch);
     }
 
-    private String loadSource(RepositoryCoordinates repository, String path, String headSha) {
+    private String loadSource(RepositoryCoordinates repository, String path, String headSha, String token) {
         try {
             return restClient.get()
                     .uri(uriBuilder -> {
@@ -133,7 +133,7 @@ public class GitHubDiffService {
                     })
                     .headers(headers -> {
                         headers.setAccept(List.of(GITHUB_RAW));
-                        addAuthorization(headers);
+                        addAuthorization(headers, token);
                     })
                     .exchange((request, response) -> readSource(response));
         } catch (RestClientResponseException exception) {
@@ -177,13 +177,13 @@ public class GitHubDiffService {
         }
     }
 
-    private JsonNode getJson(String path, Object... uriVariables) {
+    private JsonNode getJson(String token, String path, Object... uriVariables) {
         try {
             JsonNode response = restClient.get()
                     .uri(path, uriVariables)
                     .headers(headers -> {
                         headers.setAccept(List.of(GITHUB_JSON));
-                        addAuthorization(headers);
+                        addAuthorization(headers, token);
                     })
                     .retrieve()
                     .body(JsonNode.class);
@@ -207,10 +207,8 @@ public class GitHubDiffService {
                 "GitHub API request failed with HTTP " + exception.getStatusCode().value(), exception);
     }
 
-    private void addAuthorization(HttpHeaders headers) {
-        if (!token.isBlank()) {
-            headers.setBearerAuth(token);
-        }
+    private void addAuthorization(HttpHeaders headers, String token) {
+        headers.setBearerAuth(token);
     }
 
     private void validateFilePath(String path) {

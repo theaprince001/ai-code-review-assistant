@@ -58,6 +58,7 @@ public class ReviewResultPersistenceService {
             result.setPublicationStatus(PublicationStatus.PENDING);
         }
         ReviewResult savedResult = reviewResultRepository.save(result);
+        job.setReviewResult(savedResult);
 
         List<ReviewComment> comments = review.findings().stream()
                 .map(finding -> toComment(savedResult, finding, review))

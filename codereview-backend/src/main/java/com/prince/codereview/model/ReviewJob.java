@@ -19,6 +19,9 @@ public class ReviewJob {
     @JoinColumn(name = "pull_request_id", nullable = false)
     private PullRequest pullRequest;
 
+    @OneToOne(mappedBy = "reviewJob", fetch = FetchType.LAZY)
+    private ReviewResult reviewResult;
+
     @Column(name = "delivery_id", nullable = false, unique = true)
     private String deliveryId;
 

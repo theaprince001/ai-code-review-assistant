@@ -32,6 +32,9 @@ public class GitHubFeedbackWorker {
 
         Long version = review.version();
         try {
+            if (stateService.releaseIfUnavailable(review.resultId(), version, review.encryptedPat())) {
+                return;
+            }
             GitHubFeedbackSession session = publisher.openSession(review);
             Long issueCommentId = publisher.publishSummary(session, review);
             version = stateService.recordProgress(review.resultId(), version, issueCommentId, Map.of());

@@ -14,6 +14,7 @@ public record ReviewPublication(
         int maintainabilityScore,
         String repositoryFullName,
         Integer pullRequestNumber,
+        Long githubUserId,
         String githubUsername,
         String encryptedPat,
         Long githubIssueCommentId,

@@ -6,7 +6,8 @@ import lombok.Setter;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "repositories")
+@Table(name = "repositories", uniqueConstraints = @UniqueConstraint(
+        name = "uk_repositories_github_repo_id", columnNames = "github_repo_id"))
 @Getter
 @Setter
 public class Repository {

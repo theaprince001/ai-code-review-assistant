@@ -2,6 +2,7 @@ package com.prince.codereview.review;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.prince.codereview.config.LegacyUserSchemaInitializer;
 import com.prince.codereview.model.JobStatus;
 import com.prince.codereview.model.PublicationStatus;
 import com.prince.codereview.model.PullRequest;
@@ -79,6 +80,8 @@ class PostgreSqlReviewPersistenceIntegrationTest {
     private ObjectMapper objectMapper;
     @Autowired
     private PlatformTransactionManager transactionManager;
+    @Autowired
+    private LegacyUserSchemaInitializer legacyUserSchemaInitializer;
 
     @BeforeEach
     void clearTables() {
@@ -108,6 +111,33 @@ class PostgreSqlReviewPersistenceIntegrationTest {
     }
 
     @Test
+    void startupCompatibilityUpdateMakesLegacyGitHubFieldsNullableWithoutChangingRows() {
+        User legacy = new User();
+        legacy.setEmail("sprint5a-legacy-" + UUID.randomUUID() + "@example.test");
+        legacy.setGithubUsername("legacy-sprint5a-" + UUID.randomUUID());
+        legacy.setEncryptedPat("synthetic-legacy-ciphertext");
+        legacy = userRepository.saveAndFlush(legacy);
+
+        jdbcTemplate.execute("ALTER TABLE users ALTER COLUMN github_username SET NOT NULL");
+        jdbcTemplate.execute("ALTER TABLE users ALTER COLUMN encrypted_pat SET NOT NULL");
+
+        legacyUserSchemaInitializer.makeLegacyGitHubFieldsOptional();
+
+        assertThat(userColumn("github_username").get("is_nullable")).isEqualTo("YES");
+        assertThat(userColumn("encrypted_pat").get("is_nullable")).isEqualTo("YES");
+        User preserved = userRepository.findById(legacy.getId()).orElseThrow();
+        assertThat(preserved.getEmail()).isEqualTo(legacy.getEmail());
+        assertThat(preserved.getGithubUsername()).isEqualTo(legacy.getGithubUsername());
+        assertThat(preserved.getEncryptedPat()).isEqualTo("synthetic-legacy-ciphertext");
+
+        User newAccount = new User();
+        newAccount.setEmail("sprint5a-new-" + UUID.randomUUID() + "@example.test");
+        newAccount.setEmailNormalized(newAccount.getEmail());
+        newAccount.setPasswordHash("synthetic-password-hash");
+        assertThat(userRepository.saveAndFlush(newAccount).getId()).isNotNull();
+    }
+
+    @Test
     void schemaUpdatePreservesLegacyRowsAndDoesNotClaimResultsWithoutAReviewedSha() {
         ReviewJob job = createProcessingJob(1);
         persistenceService.persistAndComplete(job.getId(), job.getVersion(), reviewResult());
@@ -129,6 +159,25 @@ class PostgreSqlReviewPersistenceIntegrationTest {
         jdbcTemplate.update("UPDATE review_results SET publication_status = 'PENDING' WHERE id = ?", resultId);
         assertThat(publicationStateService.claimNext()).isNull();
         assertThat(reviewResultRepository.findById(resultId).orElseThrow().getPublicationAttempts()).isNull();
+    }
+
+    @Test
+    void publicationWaitsForAStableGitHubIdentityOnLegacyAccounts() {
+        ReviewJob job = createProcessingJob(1);
+        persistenceService.persistAndComplete(job.getId(), job.getVersion(), reviewResult());
+        Long ownerId = jdbcTemplate.queryForObject("""
+                SELECT repository.user_id
+                FROM repositories repository
+                JOIN pull_requests pull_request ON pull_request.repository_id = repository.id
+                WHERE pull_request.id = ?
+                """, Long.class, job.getPullRequest().getId());
+        User owner = userRepository.findById(ownerId).orElseThrow();
+        owner.setGithubUserId(null);
+        userRepository.saveAndFlush(owner);
+
+        assertThat(publicationStateService.claimNext()).isNull();
+        assertThat(reviewResultRepository.findByReviewJobId(job.getId()).orElseThrow().getPublicationStatus())
+                .isEqualTo(PublicationStatus.PENDING);
     }
 
     @Test
@@ -432,6 +481,16 @@ class PostgreSqlReviewPersistenceIntegrationTest {
                 """, columnName);
     }
 
+    private Map<String, Object> userColumn(String columnName) {
+        return jdbcTemplate.queryForMap("""
+                SELECT is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'users'
+                  AND column_name = ?
+                """, columnName);
+    }
+
     private Map<String, Object> reviewResultColumn(String columnName) {
         return jdbcTemplate.queryForMap("""
                 SELECT is_nullable, column_default
@@ -456,6 +515,7 @@ class PostgreSqlReviewPersistenceIntegrationTest {
         String unique = UUID.randomUUID().toString();
         User user = new User();
         user.setGithubUsername("pg-user-" + unique);
+        user.setGithubUserId(UUID.randomUUID().getMostSignificantBits() & Long.MAX_VALUE);
         user.setEmail("pg-" + unique + "@example.invalid");
         user.setEncryptedPat("synthetic-encrypted-value");
         user = userRepository.saveAndFlush(user);

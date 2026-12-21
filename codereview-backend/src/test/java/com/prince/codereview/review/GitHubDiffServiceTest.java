@@ -22,6 +22,8 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 class GitHubDiffServiceTest {
 
+    private static final String TEST_TOKEN = "test-github-token";
+
     private MockRestServiceServer server;
     private GitHubDiffService service;
 
@@ -29,7 +31,7 @@ class GitHubDiffServiceTest {
     void setUp() {
         RestClient.Builder builder = RestClient.builder().baseUrl("https://github.test");
         server = MockRestServiceServer.bindTo(builder).build();
-        service = new GitHubDiffService(builder.build(), "test-github-token");
+        service = new GitHubDiffService(builder.build());
     }
 
     @Test
@@ -49,7 +51,7 @@ class GitHubDiffServiceTest {
                 .andRespond(withSuccess("class Main {\n  void run() {}\n}\n", MediaType.TEXT_PLAIN));
         expectPullRequest();
 
-        List<ChangedFile> files = service.extractDiff("acme/widget", 42);
+        List<ChangedFile> files = service.extractDiff("acme/widget", 42, TEST_TOKEN);
 
         assertThat(files).containsExactly(new ChangedFile(
                 "src/Main.java", "modified", 2, 1,
@@ -67,7 +69,7 @@ class GitHubDiffServiceTest {
                         """, MediaType.APPLICATION_JSON));
         expectPullRequest();
 
-        List<ChangedFile> files = service.extractDiff("acme/widget", 42);
+        List<ChangedFile> files = service.extractDiff("acme/widget", 42, TEST_TOKEN);
 
         assertThat(files).singleElement().satisfies(file -> {
             assertThat(file.path()).isEqualTo("src/Removed.java");
@@ -85,7 +87,7 @@ class GitHubDiffServiceTest {
                 .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
         expectPullRequest();
 
-        assertThat(service.extractDiff("acme/widget", 42)).isEmpty();
+        assertThat(service.extractDiff("acme/widget", 42, TEST_TOKEN)).isEmpty();
         server.verify();
     }
 
@@ -104,7 +106,7 @@ class GitHubDiffServiceTest {
                         """, MediaType.APPLICATION_JSON));
         expectPullRequest();
 
-        List<ChangedFile> files = service.extractDiff("acme/widget", 42);
+        List<ChangedFile> files = service.extractDiff("acme/widget", 42, TEST_TOKEN);
 
         assertThat(files).hasSize(101);
         assertThat(files.get(100).path()).isEqualTo("deleted/Last.java");
@@ -125,7 +127,7 @@ class GitHubDiffServiceTest {
         }
         expectPullRequest();
 
-        assertThat(service.extractDiff("acme/widget", 42)).hasSize(3_000);
+        assertThat(service.extractDiff("acme/widget", 42, TEST_TOKEN)).hasSize(3_000);
         server.verify();
     }
 
@@ -134,7 +136,7 @@ class GitHubDiffServiceTest {
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("head SHA");
         server.verify();
@@ -149,7 +151,7 @@ class GitHubDiffServiceTest {
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
                 .andRespond(withSuccess("{\"head\":{\"sha\":\"new-sha\"}}", MediaType.APPLICATION_JSON));
 
-        assertThatThrownBy(() -> service.extractPullRequestDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractPullRequestDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("changed while its diff was being extracted");
         server.verify();
@@ -161,7 +163,7 @@ class GitHubDiffServiceTest {
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42/files?per_page=100&page=1"))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("invalid pull request files response");
         server.verify();
@@ -175,7 +177,7 @@ class GitHubDiffServiceTest {
                         [{"filename":42,"status":"modified","additions":1,"deletions":0}]
                         """, MediaType.APPLICATION_JSON));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("invalid changed file entry");
         server.verify();
@@ -189,7 +191,7 @@ class GitHubDiffServiceTest {
                         [{"filename":"src/Main.java","status":"modified","additions":-1,"deletions":0}]
                         """, MediaType.APPLICATION_JSON));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("invalid changed file entry");
         server.verify();
@@ -203,7 +205,7 @@ class GitHubDiffServiceTest {
                         [{"filename":"../outside.java","status":"modified","additions":1,"deletions":0}]
                         """, MediaType.APPLICATION_JSON));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("invalid changed file path");
         server.verify();
@@ -221,7 +223,7 @@ class GitHubDiffServiceTest {
                 .andRespond(withSuccess("x".repeat(1_048_577), MediaType.TEXT_PLAIN));
         expectPullRequest();
 
-        List<ChangedFile> files = service.extractDiff("acme/widget", 42);
+        List<ChangedFile> files = service.extractDiff("acme/widget", 42, TEST_TOKEN);
 
         assertThat(files).singleElement().satisfies(file -> {
             assertThat(file.hasPatch()).isTrue();
@@ -241,7 +243,7 @@ class GitHubDiffServiceTest {
         server.expect(requestTo("https://github.test/repos/acme/widget/contents/src/Main.java?ref=head-sha"))
                 .andRespond(withServerError().body("sensitive source detail"));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessage("GitHub source request failed with HTTP 500")
                 .hasMessageNotContaining("sensitive source detail");
@@ -259,7 +261,7 @@ class GitHubDiffServiceTest {
         server.expect(requestTo("https://github.test/repos/acme/widget/contents/src/Main.java?ref=head-sha"))
                 .andRespond(withException(new SocketTimeoutException("timeout")));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("source request failed because of a network error or timeout");
         server.verify();
@@ -267,9 +269,9 @@ class GitHubDiffServiceTest {
 
     @Test
     void rejectsInvalidRepositoryAndPullRequestInputsWithoutMakingRequests() {
-        assertThatThrownBy(() -> service.extractDiff("acme/widget/extra", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget/extra", 42, TEST_TOKEN))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 0))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 0, TEST_TOKEN))
                 .isInstanceOf(IllegalArgumentException.class);
         server.verify();
     }
@@ -279,7 +281,7 @@ class GitHubDiffServiceTest {
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
                 .andRespond(withServerError().body("sensitive server detail"));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessage("GitHub API request failed with HTTP 500")
                 .hasMessageNotContaining("sensitive server detail");
@@ -291,7 +293,7 @@ class GitHubDiffServiceTest {
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
                 .andRespond(withException(new SocketTimeoutException("timeout")));
 
-        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42))
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("network error or timeout");
         server.verify();

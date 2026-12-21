@@ -20,8 +20,8 @@ public class ReviewPipelineService {
         this.aiReviewService = aiReviewService;
     }
 
-    public ReviewPipelineResult review(String repositoryFullName, int pullRequestNumber) {
-        PullRequestDiff diff = gitHubDiffService.extractPullRequestDiff(repositoryFullName, pullRequestNumber);
+    public ReviewPipelineResult review(String repositoryFullName, int pullRequestNumber, String githubToken) {
+        PullRequestDiff diff = gitHubDiffService.extractPullRequestDiff(repositoryFullName, pullRequestNumber, githubToken);
         List<ChangedFile> changedFiles = diff.changedFiles();
         if (changedFiles.isEmpty()) {
             return new ReviewPipelineResult(diff.headSha(), List.of(), List.of(), List.of());

@@ -53,8 +53,25 @@ public class ReviewPublicationStateService {
                 result.getId(), result.getPublicationVersion(), result.getReviewedHeadSha(),
                 result.getChangedFileCount(), result.getSummaryText(), result.getOverallScore(),
                 result.getQualityScore(), result.getSecurityScore(), result.getMaintainabilityScore(),
-                repository.getFullName(), pullRequest.getGithubPrNumber(), user.getGithubUsername(),
+                repository.getFullName(), pullRequest.getGithubPrNumber(), user.getGithubUserId(), user.getGithubUsername(),
                 user.getEncryptedPat(), result.getGithubIssueCommentId(), findings);
+    }
+
+    @Transactional
+    public boolean releaseIfUnavailable(Long resultId, Long expectedVersion, String claimedEncryptedPat) {
+        ReviewResult result = getOwnedProcessingResult(resultId, expectedVersion);
+        var repository = result.getReviewJob().getPullRequest().getRepository();
+        String currentPat = repository.getUser().getEncryptedPat();
+        if (repository.isActive() && currentPat != null && !currentPat.isBlank()
+                && currentPat.equals(claimedEncryptedPat)) {
+            return false;
+        }
+        result.setPublicationStatus(PublicationStatus.PENDING);
+        result.setPublicationAttempts(Math.max(0, result.getPublicationAttempts() - 1));
+        result.setPublicationLockedAt(null);
+        result.setPublicationNextAttemptAt(null);
+        reviewResultRepository.saveAndFlush(result);
+        return true;
     }
 
     @Transactional

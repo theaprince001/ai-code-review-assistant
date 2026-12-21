@@ -2,6 +2,8 @@ package com.prince.codereview.repository;
 
 import com.prince.codereview.model.ReviewJob;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -9,17 +11,52 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
+import com.prince.codereview.model.JobStatus;
 
 public interface ReviewJobRepository extends JpaRepository<ReviewJob, Long> {
 
     Optional<ReviewJob> findByDeliveryId(String deliveryId);
 
+    @Query("select count(j) from ReviewJob j where j.pullRequest.repository.user.id = :userId and j.status = :status")
+    long countOwnedByStatus(@Param("userId") Long userId, @Param("status") JobStatus status);
+
+    @Query(value = """
+            select distinct job from ReviewJob job
+            join fetch job.pullRequest pullRequest
+            join fetch pullRequest.repository repository
+            left join fetch job.reviewResult result
+            where repository.user.id = :userId
+              and (:repositoryId is null or repository.id = :repositoryId)
+              and (:jobStatus is null or job.status = :jobStatus)
+            """,
+            countQuery = """
+            select count(job) from ReviewJob job
+            join job.pullRequest pullRequest
+            join pullRequest.repository repository
+            where repository.user.id = :userId
+              and (:repositoryId is null or repository.id = :repositoryId)
+              and (:jobStatus is null or job.status = :jobStatus)
+            """)
+    Page<ReviewJob> findOwnedHistory(@Param("userId") Long userId,
+                                     @Param("repositoryId") Long repositoryId,
+                                     @Param("jobStatus") JobStatus jobStatus,
+                                     Pageable pageable);
+
+    @Query("select count(job) from ReviewJob job where job.pullRequest.repository.id = :repositoryId and job.pullRequest.repository.user.id = :userId")
+    long countOwnedForRepository(@Param("userId") Long userId, @Param("repositoryId") Long repositoryId);
+
     /** Locks the next PENDING job in a short transaction. */
     @Query(value = """
-        SELECT * FROM review_jobs
-        WHERE status = 'PENDING'
-        ORDER BY created_at ASC
-        FOR UPDATE SKIP LOCKED
+        SELECT j.* FROM review_jobs j
+        JOIN pull_requests p ON p.id = j.pull_request_id
+        JOIN repositories r ON r.id = p.repository_id
+        JOIN users u ON u.id = r.user_id
+        WHERE j.status = 'PENDING'
+          AND r.active = TRUE
+          AND u.encrypted_pat IS NOT NULL
+          AND BTRIM(u.encrypted_pat) <> ''
+        ORDER BY j.created_at ASC, j.id ASC
+        FOR UPDATE OF j SKIP LOCKED
         LIMIT 1
         """, nativeQuery = true)
     Optional<ReviewJob> findNextPendingJob();

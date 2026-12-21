@@ -41,6 +41,10 @@ public class WebhookController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Invalid signature");
         }
 
+        if (!repoOpt.get().isActive()) {
+            return ResponseEntity.status(HttpStatus.GONE).body("Repository is inactive");
+        }
+
         if (!"pull_request".equals(event)) {
             return ResponseEntity.ok("Event ignored");
         }
@@ -52,6 +56,12 @@ public class WebhookController {
             return ResponseEntity.badRequest().body("Malformed JSON");
         }
 
+        JsonNode remoteRepositoryId = root.path("repository").path("id");
+        if (!remoteRepositoryId.isIntegralNumber() || !remoteRepositoryId.canConvertToLong()
+                || remoteRepositoryId.asLong() != repoOpt.get().getGithubRepoId()) {
+            return ResponseEntity.badRequest().body("Repository identity does not match");
+        }
+
         String action = root.path("action").asText();
         if (!"opened".equals(action) && !"synchronize".equals(action)) {
             return ResponseEntity.ok("Action ignored");
@@ -59,11 +69,14 @@ public class WebhookController {
 
         JsonNode prNode = root.get("pull_request");
         if (!isValidPrPayload(prNode)) {
-            log.warn("Malformed PR payload for delivery {}", deliveryId);
+            log.warn("Malformed PR payload for repository {}", repositoryId);
             return ResponseEntity.badRequest().body("Missing required pull_request fields");
         }
 
         WebhookService.Result result = webhookService.createJobIfAbsent(repositoryId, deliveryId, prNode);
+        if (result == WebhookService.Result.INACTIVE) {
+            return ResponseEntity.status(HttpStatus.GONE).body("Repository is inactive");
+        }
         return result == WebhookService.Result.DUPLICATE
                 ? ResponseEntity.ok("Duplicate ignored")
                 : ResponseEntity.ok("Job created");

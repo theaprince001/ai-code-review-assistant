@@ -12,6 +12,7 @@ import com.prince.codereview.repository.ReviewCommentRepository;
 import com.prince.codereview.repository.ReviewJobRepository;
 import com.prince.codereview.repository.ReviewResultRepository;
 import com.prince.codereview.review.GitHubDiffService;
+import com.prince.codereview.review.GitHubPatEncryptionService;
 import com.prince.codereview.review.GroqAIReviewService;
 import com.prince.codereview.review.ReviewEngineService;
 import com.prince.codereview.review.ReviewPipelineService;
@@ -35,6 +36,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServiceUnavailable;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
@@ -108,11 +110,13 @@ class ReviewJobPipelineIntegrationTest {
         SemgrepStaticAnalysisService staticAnalysis = new SemgrepStaticAnalysisService(
                 semgrep, new ObjectMapper(), 10);
         ReviewPipelineService pipeline = new ReviewPipelineService(
-                new GitHubDiffService(githubClient, ""),
+                new GitHubDiffService(githubClient),
                 staticAnalysis,
                 new GroqAIReviewService(groqClient, new ObjectMapper(), "test-groq-key", "test-model"));
 
-        ReviewJob job = createJob();
+        GitHubPatEncryptionService patEncryptionService = new GitHubPatEncryptionService(
+                "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
+        ReviewJob job = createJob(patEncryptionService);
         ReviewJobRepository jobRepository = createJobRepository(job);
         List<ReviewResult> persistedResults = new java.util.ArrayList<>();
         List<ReviewComment> persistedComments = new java.util.ArrayList<>();
@@ -124,21 +128,26 @@ class ReviewJobPipelineIntegrationTest {
                 transactions,
                 pipeline,
                 new ReviewEngineService(),
-                new ReviewResultPersistenceService(jobRepository, resultRepository, commentRepository));
+                new ReviewResultPersistenceService(jobRepository, resultRepository, commentRepository),
+                patEncryptionService);
         return new Fixture(job, worker, githubServer, groqServer, persistedResults, persistedComments);
     }
 
     private void expectGitHubDiff(MockRestServiceServer server) {
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
+                .andExpect(header("Authorization", "Bearer test-github-token"))
                 .andRespond(withSuccess("{\"head\":{\"sha\":\"head-sha\"}}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42/files?per_page=100&page=1"))
+                .andExpect(header("Authorization", "Bearer test-github-token"))
                 .andRespond(withSuccess("""
                         [{"filename":"src/Main.java","status":"modified","additions":1,"deletions":1,
                           "patch":"@@ -1 +1 @@\\n-old\\n+new"}]
                         """, MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://github.test/repos/acme/widget/contents/src/Main.java?ref=head-sha"))
+                .andExpect(header("Authorization", "Bearer test-github-token"))
                 .andRespond(withSuccess("class Main {}\n", MediaType.TEXT_PLAIN));
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42"))
+                .andExpect(header("Authorization", "Bearer test-github-token"))
                 .andRespond(withSuccess("{\"head\":{\"sha\":\"head-sha\"}}", MediaType.APPLICATION_JSON));
     }
 
@@ -197,9 +206,10 @@ class ReviewJobPipelineIntegrationTest {
                 });
     }
 
-    private ReviewJob createJob() {
+    private ReviewJob createJob(GitHubPatEncryptionService patEncryptionService) {
         User user = new User();
         user.setId(1L);
+        user.setEncryptedPat(patEncryptionService.encrypt("test-github-token"));
         Repository repository = new Repository();
         repository.setId(2L);
         repository.setUser(user);

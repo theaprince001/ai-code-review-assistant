@@ -8,6 +8,7 @@ import com.prince.codereview.review.ReviewEngineService;
 import com.prince.codereview.review.ReviewPipelineResult;
 import com.prince.codereview.review.ReviewPipelineService;
 import com.prince.codereview.review.ReviewResultPersistenceService;
+import com.prince.codereview.review.GitHubPatEncryptionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -34,6 +35,7 @@ public class ReviewJobWorker {
     private final ReviewPipelineService reviewPipelineService;
     private final ReviewEngineService reviewEngineService;
     private final ReviewResultPersistenceService reviewResultPersistenceService;
+    private final GitHubPatEncryptionService patEncryptionService;
 
     @Scheduled(fixedDelay = 10_000)
     public void processNextJob() {
@@ -42,7 +44,8 @@ public class ReviewJobWorker {
 
         try {
             ReviewPipelineResult pipelineResult = reviewPipelineService.review(
-                    claimedJob.repositoryFullName(), claimedJob.pullRequestNumber());
+                    claimedJob.repositoryFullName(), claimedJob.pullRequestNumber(),
+                    patEncryptionService.decrypt(claimedJob.encryptedPat()));
             ReviewEngineResult result = reviewEngineService.evaluate(pipelineResult);
             reviewResultPersistenceService.persistAndComplete(
                     claimedJob.job().getId(), claimedJob.job().getVersion(), result);
@@ -73,10 +76,11 @@ public class ReviewJobWorker {
             ReviewJob saved = reviewJobRepository.save(job);
             String repositoryFullName = job.getPullRequest().getRepository().getFullName();
             Integer pullRequestNumber = job.getPullRequest().getGithubPrNumber();
+            String encryptedPat = job.getPullRequest().getRepository().getUser().getEncryptedPat();
 
             log.info("Claimed job {} (attempt {}/{})",
                     saved.getId(), saved.getAttempts(), MAX_ATTEMPTS);
-            return new ClaimedJob(saved, repositoryFullName, pullRequestNumber);
+            return new ClaimedJob(saved, repositoryFullName, pullRequestNumber, encryptedPat);
         });
     }
 
@@ -115,6 +119,7 @@ public class ReviewJobWorker {
         }
     }
 
-    private record ClaimedJob(ReviewJob job, String repositoryFullName, Integer pullRequestNumber) {
+    private record ClaimedJob(ReviewJob job, String repositoryFullName, Integer pullRequestNumber,
+                              String encryptedPat) {
     }
 }
