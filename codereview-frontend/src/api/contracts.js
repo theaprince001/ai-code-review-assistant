@@ -1,0 +1,13 @@
+/**
+ * @typedef {{ id: number, email: string, createdAt: string, githubConnected: boolean, githubUsername: string | null }} UserProfile
+ * @typedef {{ accessToken: string, tokenType: 'Bearer', expiresInSeconds: number, user: UserProfile }} AuthResponse
+ * @typedef {{ code: string, message: string }} ApiErrorBody
+ * @typedef {{ items: unknown[], page: number, size: number, totalItems: number, totalPages: number }} PageResponse
+ * @typedef {{ id: number, githubRepositoryId: number, fullName: string, active: boolean, createdAt: string }} RepositoryListItem
+ * @typedef {{ id: number, githubRepositoryId: number, fullName: string, active: boolean, createdAt: string, pullRequestCount: number, reviewCount: number }} RepositoryDetails
+ * @typedef {{ id: number, fullName: string, githubRepositoryId: number, active: boolean, createdAt: string, webhookSecret: string }} RepositoryRegistration
+ * @typedef {{ connectedRepositories: number, activeRepositories: number, inactiveRepositories: number, completedReviews: number, pendingReviews: number, processingReviews: number, failedReviews: number, findingsBySeverity: Record<string, number>, scoreStatistics: { averageOverall: number, averageQuality: number, averageSecurity: number, averageMaintainability: number }, scoreTrend: Array<{ reviewId: number, completedAt: string, overallScore: number, qualityScore: number, securityScore: number, maintainabilityScore: number }>, recentActivity: ReviewHistoryItem[] }} DashboardOverview
+ * @typedef {{ jobId: number, reviewId: number | null, repositoryName: string, pullRequestNumber: number | null, pullRequestTitle: string | null, reviewedCommitSha: string | null, overallScore: number | null, qualityScore: number | null, securityScore: number | null, maintainabilityScore: number | null, processingStatus: string, publicationStatus: string | null, createdAt: string, completedAt: string | null }} ReviewHistoryItem
+ * @typedef {{ reviewId: number, jobId: number, repositoryName: string, pullRequestNumber: number | null, pullRequestTitle: string | null, reviewedCommitSha: string | null, summary: string | null, riskSummary: string | null, qualityScore: number, securityScore: number, maintainabilityScore: number, overallScore: number, processingStatus: string, publicationStatus: string | null, publicationAttempts: number | null, createdAt: string, completedAt: string | null, publishedAt: string | null, findingsByFile: Array<{ filePath: string, findings: Array<{ id: number, title: string | null, description: string, severity: string, category: string | null, source: string | null, lineNumber: number | null }> }> }} ReviewDetail
+ */
+export {}
