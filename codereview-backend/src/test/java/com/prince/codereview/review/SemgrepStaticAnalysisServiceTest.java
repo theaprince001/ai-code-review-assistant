@@ -30,7 +30,7 @@ class SemgrepStaticAnalysisServiceTest {
     @Test
     void normalizesSemgrepFindingsForChangedSourceFiles() {
         commandRunner.handler = invocation -> {
-            assertThat(invocation.arguments()).contains("scan", "--config", "auto", "--json", "--metrics=off");
+            assertThat(invocation.arguments()).contains("scan", "--config", "p/default", "--json", "--metrics=off");
             assertThat(invocation.arguments()).hasSize(6);
             assertThat(invocation.arguments().getLast())
                     .isEqualTo(invocation.workingDirectory().toAbsolutePath().toString());

@@ -51,7 +51,7 @@ public class SemgrepStaticAnalysisService {
         try {
             writeSourceFiles(workspace, sourceFiles);
             List<String> arguments = new ArrayList<>(List.of(
-                    "scan", "--config", "auto", "--json", "--metrics=off"));
+                    "scan", "--config", "p/default", "--json", "--metrics=off"));
             arguments.add(workspace.toAbsolutePath().toString());
 
             SemgrepCommandRunner.ProcessOutput output = commandRunner.run(arguments, workspace, timeout);
