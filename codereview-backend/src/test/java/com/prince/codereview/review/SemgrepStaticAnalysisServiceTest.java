@@ -98,6 +98,42 @@ class SemgrepStaticAnalysisServiceTest {
     }
 
     @Test
+    void filtersFindingsOutsideTheDiffButKeepsFindingsWhoseRangeIncludesAnAddedLine() {
+        ChangedFile file = new ChangedFile("src/Main.java", "modified", 1, 0,
+                "@@ -1,1 +1,2 @@\n class Main {\n+String query = input;",
+                "class Main {\nString query = input;\n}");
+        commandRunner.handler = invocation -> output(0, """
+                {"results":[
+                  {"check_id":"existing.rule","path":"src/Main.java","start":{"line":1},"end":{"line":1},
+                   "extra":{"severity":"ERROR","message":"Existing unchanged issue."}},
+                  {"check_id":"changed.range.rule","path":"src/Main.java","start":{"line":1},"end":{"line":2},
+                   "extra":{"severity":"ERROR","message":"Finding range includes the added line."}}],
+                 "errors":[]}
+                """);
+
+        List<ReviewFinding> findings = service.analyze(List.of(file));
+
+        assertThat(findings).singleElement().satisfies(finding -> {
+            assertThat(finding.title()).isEqualTo("changed.range.rule");
+            assertThat(finding.lineNumber()).isEqualTo(1);
+        });
+    }
+
+    @Test
+    void doesNotAttributeAnUnchangedFindingToADeletedLineWithoutAChangedLineMatch() {
+        ChangedFile file = new ChangedFile("src/Main.java", "modified", 0, 1,
+                "@@ -1,2 +1 @@\n-if (value == null) {\n return value.length();",
+                "return value.length();");
+        commandRunner.handler = invocation -> output(0, """
+                {"results":[{"check_id":"null.dereference","path":"src/Main.java",
+                  "start":{"line":1},"end":{"line":1},
+                  "extra":{"severity":"ERROR","message":"Value may be null."}}],"errors":[]}
+                """);
+
+        assertThat(service.analyze(List.of(file))).isEmpty();
+    }
+
+    @Test
     void classifiesSemgrepFindingsUsingRuleMetadata() {
         commandRunner.handler = invocation -> output(0, """
                 {"results":[
@@ -240,7 +276,8 @@ class SemgrepStaticAnalysisServiceTest {
     }
 
     private ChangedFile changedSource() {
-        return new ChangedFile("src/Main.java", "modified", 1, 1, "@@ -1 +1 @@\n-old\n+new",
+        return new ChangedFile("src/Main.java", "added", 7, 0,
+                "@@ -0,0 +1,7 @@\n+line 1\n+line 2\n+line 3\n+line 4\n+line 5\n+line 6\n+class Main {}",
                 "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nclass Main {}\n");
     }
 

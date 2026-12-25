@@ -119,6 +119,10 @@ public class GitHubDiffService {
         }
         validateFilePath(path);
         String patch = patchNode != null && !patchNode.isNull() ? patchNode.asText() : null;
+        if (!"removed".equalsIgnoreCase(status)
+                && !DiffLineNumbers.matchesChangeCounts(patch, additions.asInt(), deletions.asInt())) {
+            throw new ReviewIntegrationException("GitHub returned an incomplete changed-file patch");
+        }
         return new FileChange(path, status, additions.asInt(), deletions.asInt(), patch);
     }
 

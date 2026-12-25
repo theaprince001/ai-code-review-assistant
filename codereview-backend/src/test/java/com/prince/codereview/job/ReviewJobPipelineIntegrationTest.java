@@ -97,7 +97,9 @@ class ReviewJobPipelineIntegrationTest {
                     .andRespond(withServiceUnavailable());
         } else {
             groqServer.expect(requestTo("https://groq.test/openai/v1/chat/completions"))
-                    .andExpect(jsonPath("$.response_format.type").value("json_object"))
+                    .andExpect(jsonPath("$.response_format.type").value("json_schema"))
+                    .andExpect(jsonPath("$.response_format.json_schema.strict").value(true))
+                    .andExpect(jsonPath("$.max_completion_tokens").value(1024))
                     .andRespond(withSuccess(validGroqCompletion(), MediaType.APPLICATION_JSON));
         }
 

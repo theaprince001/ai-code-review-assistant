@@ -61,6 +61,26 @@ class GitHubDiffServiceTest {
     }
 
     @Test
+    void retrievesRenamedFilesFromTheirNewPathAtTheReviewedHead() {
+        expectPullRequest();
+        server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42/files?per_page=100&page=1"))
+                .andRespond(withSuccess("""
+                        [{"filename":"src/NewName.java","status":"renamed","additions":1,"deletions":1,
+                          "patch":"@@ -1 +1 @@\\n-oldName\\n+newName"}]
+                        """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://github.test/repos/acme/widget/contents/src/NewName.java?ref=head-sha"))
+                .andRespond(withSuccess("class NewName {}", MediaType.TEXT_PLAIN));
+        expectPullRequest();
+
+        assertThat(service.extractDiff("acme/widget", 42, TEST_TOKEN)).singleElement().satisfies(file -> {
+            assertThat(file.path()).isEqualTo("src/NewName.java");
+            assertThat(file.status()).isEqualTo("renamed");
+            assertThat(file.sourceContent()).isEqualTo("class NewName {}");
+        });
+        server.verify();
+    }
+
+    @Test
     void skipsSourceLookupForDeletedFiles() {
         expectPullRequest();
         server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42/files?per_page=100&page=1"))
@@ -194,6 +214,35 @@ class GitHubDiffServiceTest {
         assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
                 .isInstanceOf(ReviewIntegrationException.class)
                 .hasMessageContaining("invalid changed file entry");
+        server.verify();
+    }
+
+    @Test
+    void rejectsChangedFilesWhenGitHubOmitsOrTruncatesARequiredPatch() {
+        expectPullRequest();
+        server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42/files?per_page=100&page=1"))
+                .andRespond(withSuccess("""
+                        [{"filename":"src/Missing.java","status":"modified","additions":1,"deletions":0}]
+                        """, MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
+                .isInstanceOf(ReviewIntegrationException.class)
+                .hasMessageContaining("incomplete changed-file patch");
+        server.verify();
+
+        RestClient.Builder secondBuilder = RestClient.builder().baseUrl("https://github.test");
+        server = MockRestServiceServer.bindTo(secondBuilder).build();
+        service = new GitHubDiffService(secondBuilder.build());
+        expectPullRequest();
+        server.expect(requestTo("https://github.test/repos/acme/widget/pulls/42/files?per_page=100&page=1"))
+                .andRespond(withSuccess("""
+                        [{"filename":"src/Truncated.java","status":"modified","additions":2,"deletions":1,
+                          "patch":"@@ -1 +1 @@\\n-old\\n+new"}]
+                        """, MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> service.extractDiff("acme/widget", 42, TEST_TOKEN))
+                .isInstanceOf(ReviewIntegrationException.class)
+                .hasMessageContaining("incomplete changed-file patch");
         server.verify();
     }
 

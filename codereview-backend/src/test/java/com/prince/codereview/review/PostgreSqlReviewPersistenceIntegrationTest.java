@@ -30,6 +30,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -49,6 +50,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @EnabledIfEnvironmentVariable(named = "REVIEW_POSTGRES_IT", matches = "true")
 class PostgreSqlReviewPersistenceIntegrationTest {
 
+    private static final String ISOLATED_TEST_DATABASE_URL =
+            "jdbc:postgresql://127.0.0.1:55432/patchvane_review_s7";
+    private static final String ISOLATED_TEST_DATABASE_USER = "patchvane_test";
     private static final String PULL_REQUEST_PAYLOAD = """
             {"number":12,"title":"PostgreSQL integration review",
              "user":{"login":"test-developer"},"head":{"ref":"feature/postgres-test"}}
@@ -84,7 +88,14 @@ class PostgreSqlReviewPersistenceIntegrationTest {
     private LegacyUserSchemaInitializer legacyUserSchemaInitializer;
 
     @BeforeEach
-    void clearTables() {
+    void clearTables() throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            if (!ISOLATED_TEST_DATABASE_URL.equals(connection.getMetaData().getURL())
+                    || !ISOLATED_TEST_DATABASE_USER.equals(connection.getMetaData().getUserName())) {
+                throw new IllegalStateException(
+                        "Refusing to clear tables outside the isolated PostgreSQL test database");
+            }
+        }
         reviewCommentRepository.deleteAll();
         reviewResultRepository.deleteAll();
         reviewJobRepository.deleteAll();

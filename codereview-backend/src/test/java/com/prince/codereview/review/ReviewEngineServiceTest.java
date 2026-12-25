@@ -44,6 +44,134 @@ class ReviewEngineServiceTest {
     }
 
     @Test
+    void keepsDifferentlyWordedSqlFindingsSeparateAtTheSameLocation() {
+        ReviewFinding semgrep = finding("src/SqlLookup.java", 9, ReviewFinding.Severity.MEDIUM,
+                ReviewFinding.Category.SECURITY, "java.lang.security.audit.formatted-sql-string.formatted-sql-string",
+                "A formatted string in a SQL statement could lead to SQL injection.",
+                ReviewFinding.Source.STATIC_ANALYSIS);
+        ReviewFinding groq = finding("src/SqlLookup.java", 9, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "SQL injection risk",
+                "The email parameter is concatenated into the SQL query and can be injected.",
+                ReviewFinding.Source.AI);
+
+        ReviewEngineResult result = service.evaluate(pipeline(List.of(semgrep), List.of(groq)));
+
+        assertThat(result.findings()).hasSize(2);
+        assertThat(result.findings()).extracting(ReviewFinding::source)
+                .containsExactlyInAnyOrder(ReviewFinding.Source.STATIC_ANALYSIS, ReviewFinding.Source.AI);
+    }
+
+    @Test
+    void keepsDifferentlyWordedSqlFindingsSeparateAcrossAdjacentLines() {
+        ReviewFinding semgrep = finding("src/SqlLookup.java", 9, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "java.lang.security.audit.formatted-sql-string.formatted-sql-string",
+                "A formatted string in a SQL statement could lead to SQL injection.",
+                ReviewFinding.Source.STATIC_ANALYSIS);
+        ReviewFinding groq = finding("src/SqlLookup.java", 10, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "SQL injection vulnerability",
+                "The email parameter is concatenated into the SQL query.", ReviewFinding.Source.AI);
+
+        ReviewEngineResult result = service.evaluate(pipeline(List.of(semgrep), List.of(groq)));
+
+        assertThat(result.findings()).hasSize(2);
+        assertThat(result.findings()).extracting(ReviewFinding::lineNumber)
+                .containsExactlyInAnyOrder(9, 10);
+        assertThat(result.findings()).noneMatch(finding -> finding.source() == ReviewFinding.Source.BOTH);
+    }
+
+    @Test
+    void preservesAmbiguousSameFamilyReportsWhenMultipleStaticCandidatesExist() {
+        ReviewFinding firstStatic = finding("src/SqlLookup.java", 9, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "formatted-sql-string",
+                "A formatted SQL statement could lead to SQL injection.", ReviewFinding.Source.STATIC_ANALYSIS);
+        ReviewFinding secondStatic = finding("src/SqlLookup.java", 10, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "formatted-sql-string",
+                "A different formatted SQL statement could lead to SQL injection.",
+                ReviewFinding.Source.STATIC_ANALYSIS);
+        ReviewFinding ai = finding("src/SqlLookup.java", 10, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "SQL injection vulnerability",
+                "The email parameter is concatenated into the SQL query.", ReviewFinding.Source.AI);
+
+        ReviewEngineResult result = service.evaluate(pipeline(List.of(firstStatic, secondStatic), List.of(ai)));
+
+        assertThat(result.findings()).hasSize(3);
+        assertThat(result.findings()).noneMatch(finding -> finding.source() == ReviewFinding.Source.BOTH);
+    }
+
+    @Test
+    void preservesDifferentlyWordedLiveSqlReportsWithoutDroppingSeparateFindings() {
+        ReviewFinding semgrepSql = finding("SqlLookup.java", 9, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "java.lang.security.audit.formatted-sql-string.formatted-sql-string",
+                "A formatted string in a SQL statement could lead to SQL injection.",
+                ReviewFinding.Source.STATIC_ANALYSIS);
+        List<ReviewFinding> groqFindings = List.of(
+                finding("SqlLookup.java", 10, ReviewFinding.Severity.CRITICAL,
+                        ReviewFinding.Category.SECURITY, "SQL injection vulnerability",
+                        "The email parameter is concatenated into the SQL query.", ReviewFinding.Source.AI),
+                finding("SqlLookup.java", 10, ReviewFinding.Severity.MEDIUM,
+                        ReviewFinding.Category.CODE_QUALITY, "ResultSet not closed",
+                        "The ResultSet is not explicitly closed.", ReviewFinding.Source.AI),
+                finding("FileReader.java", 8, ReviewFinding.Severity.MEDIUM,
+                        ReviewFinding.Category.CODE_QUALITY, "InputStream not closed",
+                        "Use try-with-resources to close the stream.", ReviewFinding.Source.AI),
+                finding("PageWindow.java", 7, ReviewFinding.Severity.HIGH,
+                        ReviewFinding.Category.CODE_QUALITY, "Off-by-one access",
+                        "The loop accesses the array length index.", ReviewFinding.Source.AI),
+                finding("ReportService.java", 9, ReviewFinding.Severity.HIGH,
+                        ReviewFinding.Category.SECURITY, "Missing authorization check",
+                        "The current user is not checked before loading the report.", ReviewFinding.Source.AI));
+
+        ReviewEngineResult result = service.evaluate(pipeline(List.of(semgrepSql), groqFindings));
+
+        assertThat(result.findings()).hasSize(6);
+        assertThat(result.findings()).filteredOn(finding -> finding.filePath().equals("SqlLookup.java"))
+                .hasSize(3);
+        assertThat(result.findings()).anySatisfy(finding -> {
+            assertThat(finding.filePath()).isEqualTo("SqlLookup.java");
+            assertThat(finding.title()).isEqualTo("SQL injection vulnerability");
+            assertThat(finding.source()).isEqualTo(ReviewFinding.Source.AI);
+            assertThat(finding.lineNumber()).isEqualTo(10);
+        });
+        assertThat(result.findings()).anySatisfy(finding -> {
+            assertThat(finding.filePath()).isEqualTo("SqlLookup.java");
+            assertThat(finding.source()).isEqualTo(ReviewFinding.Source.STATIC_ANALYSIS);
+            assertThat(finding.lineNumber()).isEqualTo(9);
+        });
+        assertThat(result.summaryText()).doesNotContain("Merged");
+    }
+
+    @Test
+    void keepsDistinctSecurityDefectsAtTheSameLocation() {
+        ReviewFinding sqlInjection = finding("src/Combined.java", 6, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "SQL injection risk",
+                "Untrusted input is concatenated into a SQL query.", ReviewFinding.Source.STATIC_ANALYSIS);
+        ReviewFinding credentialDisclosure = finding("src/Combined.java", 6, ReviewFinding.Severity.MEDIUM,
+                ReviewFinding.Category.SECURITY, "Credential written to log",
+                "A credential-like value is written to an audit log.", ReviewFinding.Source.AI);
+
+        ReviewEngineResult result = service.evaluate(pipeline(List.of(sqlInjection), List.of(credentialDisclosure)));
+
+        assertThat(result.findings()).hasSize(2);
+        assertThat(result.findings()).extracting(ReviewFinding::source)
+                .containsExactlyInAnyOrder(ReviewFinding.Source.STATIC_ANALYSIS, ReviewFinding.Source.AI);
+    }
+
+    @Test
+    void doesNotSemanticallyMergeDifferentGroqReportsFromTheSameSource() {
+        ReviewFinding first = finding("src/SqlLookup.java", 9, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "SQL injection risk",
+                "Email input is concatenated into a query.", ReviewFinding.Source.AI);
+        ReviewFinding second = finding("src/SqlLookup.java", 9, ReviewFinding.Severity.HIGH,
+                ReviewFinding.Category.SECURITY, "Dynamic SQL query",
+                "A separately constructed query also uses untrusted input.", ReviewFinding.Source.AI);
+
+        ReviewEngineResult result = service.evaluate(pipeline(List.of(), List.of(first, second)));
+
+        assertThat(result.findings()).hasSize(2);
+        assertThat(result.summaryText()).doesNotContain("Merged");
+    }
+
+    @Test
     void calculatesScoresFromDocumentedSeverityWeightsAndCategories() {
         ReviewEngineResult result = service.evaluate(pipeline(List.of(
                 finding("src/Security.java", 1, ReviewFinding.Severity.CRITICAL,
@@ -93,6 +221,7 @@ class ReviewEngineServiceTest {
         assertThat(reverse).isEqualTo(forward);
         assertThat(forward.findings()).extracting(ReviewFinding::filePath)
                 .containsExactly("src/A.java", "src/Z.java");
+        assertThat(forward.summaryText()).contains("Highest reported risk: [HIGH / SECURITY] src/A.java:2");
     }
 
     @Test
@@ -106,9 +235,43 @@ class ReviewEngineServiceTest {
         assertThat(result.qualityScore()).isEqualTo(100);
         assertThat(result.securityScore()).isEqualTo(100);
         assertThat(result.maintainabilityScore()).isEqualTo(100);
-        assertThat(result.summaryText()).contains("No findings were reported");
-        assertThat(result.risksText()).isEqualTo("No findings were reported.");
+        assertThat(result.summaryText()).contains("No actionable findings were reported")
+                .contains("not proof that the code is defect-free");
+        assertThat(result.risksText()).contains("No actionable findings were reported")
+                .contains("not proof that the code is defect-free");
         assertThat(emptyPullRequest.summaryText()).contains("across 0 changed file(s)");
+    }
+
+    @Test
+    void reportsWhenAChangedFileHasNoPatchForEitherAnalyzer() {
+        ReviewPipelineResult pipeline = new ReviewPipelineResult(
+                List.of(new ChangedFile("src/Binary.bin", "modified", 0, 0, null, null),
+                        new ChangedFile("src/Removed.java", "removed", 0, 8, null, null)),
+                List.of(),
+                List.of());
+
+        ReviewEngineResult result = service.evaluate(pipeline);
+
+        assertThat(result.summaryText()).contains("No actionable findings were reported")
+                .contains("Analysis coverage is partial")
+                .contains("1 removed file(s) were not source-analyzed")
+                .contains("1 file(s) had no patch for either analyzer");
+        assertThat(result.risksText()).contains("Analysis coverage is partial");
+        assertThat(result.overallScore()).isEqualTo(100);
+    }
+
+    @Test
+    void reportsWhenSemgrepCouldNotRetrieveSourceForAChangedFile() {
+        ReviewPipelineResult pipeline = new ReviewPipelineResult(
+                List.of(new ChangedFile("src/Large.java", "modified", 1, 0,
+                        "@@ -1 +1,2 @@\n context\n+changed", null)),
+                List.of(),
+                List.of());
+
+        ReviewEngineResult result = service.evaluate(pipeline);
+
+        assertThat(result.summaryText()).contains("Analysis coverage is partial")
+                .contains("Semgrep source analysis was skipped for 1 file(s) without retrievable source");
     }
 
     @Test

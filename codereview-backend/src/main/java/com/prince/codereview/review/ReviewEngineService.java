@@ -25,8 +25,6 @@ public class ReviewEngineService {
     private static final int MAX_RISK_ENTRIES = 10;
     private static final int MAX_PERSISTED_TEXT_LENGTH = 4000;
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
-    private static final Pattern HUNK_HEADER = Pattern.compile("^@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@.*$");
-
     public ReviewEngineResult evaluate(ReviewPipelineResult pipelineResult) {
         if (pipelineResult == null) {
             throw new IllegalArgumentException("Review pipeline result is required");
@@ -54,9 +52,9 @@ public class ReviewEngineService {
                 qualityScore,
                 securityScore,
                 maintainabilityScore,
-                buildSummary(pipelineResult.changedFiles().size(), findings, overallScore,
+                buildSummary(pipelineResult.changedFiles(), findings, overallScore,
                         qualityScore, securityScore, maintainabilityScore, counts),
-                buildRisks(findings),
+                buildRisks(findings, pipelineResult.changedFiles()),
                 inlineLocations);
     }
 
@@ -68,28 +66,7 @@ public class ReviewEngineService {
             if (file.patch() == null || "removed".equalsIgnoreCase(file.status())) {
                 continue;
             }
-            Set<Integer> lines = changedLines.computeIfAbsent(file.path(), ignored -> new HashSet<>());
-            int newLine = -1;
-            for (String patchLine : file.patch().split("\\R")) {
-                var hunk = HUNK_HEADER.matcher(patchLine);
-                if (hunk.matches()) {
-                    try {
-                        newLine = Integer.parseInt(hunk.group(1));
-                    } catch (NumberFormatException invalidLineRange) {
-                        newLine = -1;
-                    }
-                } else if (newLine > 0 && patchLine.startsWith("+")) {
-                    newLine = addDiffLine(lines, newLine);
-                } else if (newLine > 0 && patchLine.startsWith(" ")) {
-                    newLine = addDiffLine(lines, newLine);
-                } else if (newLine > 0 && patchLine.startsWith("\\")) {
-                    // The no-newline marker does not correspond to a source line.
-                } else if (newLine > 0 && patchLine.startsWith("-")) {
-                    // Deleted lines exist only on the old side of the diff.
-                } else if (newLine > 0) {
-                    newLine = -1;
-                }
-            }
+            changedLines.put(file.path(), DiffLineNumbers.newSideLines(file.patch()));
         }
 
         Set<ReviewEngineResult.FindingLocation> locations = new HashSet<>();
@@ -100,11 +77,6 @@ public class ReviewEngineService {
             }
         }
         return locations;
-    }
-
-    private int addDiffLine(Set<Integer> lines, int lineNumber) {
-        lines.add(lineNumber);
-        return lineNumber == Integer.MAX_VALUE ? -1 : lineNumber + 1;
     }
 
     private void mergeFindings(
@@ -125,11 +97,15 @@ public class ReviewEngineService {
                 continue;
             }
 
-            counts.duplicates++;
-            if (existing.severity() != finding.severity() || existing.category() != finding.category()) {
-                counts.conflictingClassifications++;
-            }
+            countDuplicate(existing, finding, counts);
             merged.put(key, merge(existing, finding));
+        }
+    }
+
+    private void countDuplicate(ReviewFinding existing, ReviewFinding finding, MergeCounts counts) {
+        counts.duplicates++;
+        if (existing.severity() != finding.severity() || existing.category() != finding.category()) {
+            counts.conflictingClassifications++;
         }
     }
 
@@ -214,7 +190,7 @@ public class ReviewEngineService {
         };
     }
 
-    private int categoryPriority(Category category) {
+    private static int categoryPriority(Category category) {
         return switch (category) {
             case SECURITY -> 3;
             case MAINTAINABILITY -> 2;
@@ -223,7 +199,7 @@ public class ReviewEngineService {
     }
 
     private String buildSummary(
-            int changedFileCount,
+            List<ChangedFile> changedFiles,
             List<ReviewFinding> findings,
             int overallScore,
             int qualityScore,
@@ -237,11 +213,11 @@ public class ReviewEngineService {
         long info = count(findings, Severity.INFO);
         StringBuilder summary = new StringBuilder();
         if (findings.isEmpty()) {
-            summary.append("No findings were reported across ");
+            summary.append("No actionable findings were reported across ");
         } else {
             summary.append("Found ").append(findings.size()).append(" unique finding(s) across ");
         }
-        summary.append(changedFileCount).append(" changed file(s). ")
+        summary.append(changedFiles.size()).append(" changed file(s). ")
                 .append("Severity: critical ").append(critical)
                 .append(", high ").append(high)
                 .append(", medium ").append(medium)
@@ -251,6 +227,17 @@ public class ReviewEngineService {
                 .append(", code quality ").append(qualityScore)
                 .append(", security ").append(securityScore)
                 .append(", maintainability ").append(maintainabilityScore).append('.');
+        if (findings.isEmpty()) {
+            summary.append(" Automated analysis is not proof that the code is defect-free.");
+        } else {
+            ReviewFinding highestRisk = highestRisk(findings);
+            summary.append(" Highest reported risk: [").append(highestRisk.severity()).append(" / ")
+                    .append(highestRisk.category()).append("] ").append(highestRisk.filePath());
+            if (highestRisk.lineNumber() != null) {
+                summary.append(':').append(highestRisk.lineNumber());
+            }
+            summary.append(". Review its finding details for the suggested correction.");
+        }
         if (counts.duplicates > 0) {
             summary.append(" Merged ").append(counts.duplicates).append(" duplicate report(s).");
         }
@@ -258,6 +245,7 @@ public class ReviewEngineService {
             summary.append(" Resolved ").append(counts.conflictingClassifications)
                     .append(" conflicting severity/category label(s) conservatively.");
         }
+        appendCoverageNote(summary, changedFiles);
         return truncate(summary.toString(), MAX_PERSISTED_TEXT_LENGTH);
     }
 
@@ -265,17 +253,15 @@ public class ReviewEngineService {
         return findings.stream().filter(finding -> finding.severity() == severity).count();
     }
 
-    private String buildRisks(List<ReviewFinding> findings) {
+    private String buildRisks(List<ReviewFinding> findings, List<ChangedFile> changedFiles) {
         if (findings.isEmpty()) {
-            return "No findings were reported.";
+            StringBuilder risks = new StringBuilder(
+                    "No actionable findings were reported; automated analysis is not proof that the code is defect-free.");
+            appendCoverageNote(risks, changedFiles);
+            return truncate(risks.toString(), MAX_PERSISTED_TEXT_LENGTH);
         }
         List<ReviewFinding> highestRisks = new ArrayList<>(findings);
-        highestRisks.sort(Comparator
-                .comparingInt((ReviewFinding finding) -> -severityPenalty(finding.severity()))
-                .thenComparingInt(finding -> -categoryPriority(finding.category()))
-                .thenComparing(ReviewFinding::filePath)
-                .thenComparing(ReviewFinding::lineNumber, Comparator.nullsLast(Comparator.naturalOrder()))
-                .thenComparing(ReviewFinding::title, String.CASE_INSENSITIVE_ORDER));
+        highestRisks.sort(RISK_ORDER);
 
         StringBuilder risks = new StringBuilder();
         int displayed = Math.min(highestRisks.size(), MAX_RISK_ENTRIES);
@@ -294,7 +280,42 @@ public class ReviewEngineService {
         if (highestRisks.size() > displayed) {
             risks.append('\n').append("Additional findings omitted: ").append(highestRisks.size() - displayed).append('.');
         }
+        appendCoverageNote(risks, changedFiles);
         return truncate(risks.toString(), MAX_PERSISTED_TEXT_LENGTH);
+    }
+
+    private void appendCoverageNote(StringBuilder text, List<ChangedFile> changedFiles) {
+        long removedFiles = changedFiles.stream()
+                .filter(file -> "removed".equalsIgnoreCase(file.status()))
+                .count();
+        long filesWithoutPatch = changedFiles.stream()
+                .filter(file -> !"removed".equalsIgnoreCase(file.status()) && !file.hasPatch())
+                .count();
+        long filesWithoutSource = changedFiles.stream()
+                .filter(file -> !"removed".equalsIgnoreCase(file.status())
+                        && file.hasPatch() && !file.hasSourceContent())
+                .count();
+        if (removedFiles == 0 && filesWithoutPatch == 0 && filesWithoutSource == 0) {
+            return;
+        }
+
+        text.append(" Analysis coverage is partial:");
+        if (removedFiles > 0) {
+            text.append(' ').append(removedFiles).append(" removed file(s) were not source-analyzed;");
+        }
+        if (filesWithoutPatch > 0) {
+            text.append(' ').append(filesWithoutPatch).append(" file(s) had no patch for either analyzer;");
+        }
+        if (filesWithoutSource > 0) {
+            text.append(" Semgrep source analysis was skipped for ").append(filesWithoutSource)
+                    .append(" file(s) without retrievable source;");
+        }
+        text.setLength(text.length() - 1);
+        text.append('.');
+    }
+
+    private ReviewFinding highestRisk(List<ReviewFinding> findings) {
+        return findings.stream().min(RISK_ORDER).orElseThrow();
     }
 
     private String truncate(String value, int maxLength) {
@@ -307,6 +328,13 @@ public class ReviewEngineService {
             .thenComparingInt(finding -> -severityPenalty(finding.severity()))
             .thenComparing(ReviewFinding::title, String.CASE_INSENSITIVE_ORDER)
             .thenComparing(ReviewFinding::description, String.CASE_INSENSITIVE_ORDER);
+
+    private static final Comparator<ReviewFinding> RISK_ORDER = Comparator
+            .comparingInt((ReviewFinding finding) -> -severityPenalty(finding.severity()))
+            .thenComparingInt(finding -> -categoryPriority(finding.category()))
+            .thenComparing(ReviewFinding::filePath)
+            .thenComparing(ReviewFinding::lineNumber, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(ReviewFinding::title, String.CASE_INSENSITIVE_ORDER);
 
     private record FindingKey(String path, Integer lineNumber, String title, String description) {
     }

@@ -17,6 +17,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -42,6 +43,7 @@ public class SemgrepStaticAnalysisService {
     public List<ReviewFinding> analyze(List<ChangedFile> changedFiles) {
         List<ChangedFile> sourceFiles = changedFiles.stream()
                 .filter(file -> !"removed".equals(file.status()) && file.hasSourceContent())
+                .filter(ChangedFile::hasPatch)
                 .toList();
         if (sourceFiles.isEmpty()) {
             return List.of();
@@ -69,7 +71,10 @@ public class SemgrepStaticAnalysisService {
                     .collect(Collectors.toMap(ChangedFile::path, file -> file));
             Map<String, Long> sourceLineCounts = sourceFiles.stream()
                     .collect(Collectors.toMap(ChangedFile::path, file -> file.sourceContent().lines().count()));
-            return parseFindings(report.path("results"), workspace, sourceFilesByPath, sourceLineCounts);
+            Map<String, Set<Integer>> addedLinesByPath = sourceFiles.stream()
+                    .collect(Collectors.toMap(ChangedFile::path, file -> DiffLineNumbers.addedLines(file.patch())));
+            return parseFindings(report.path("results"), workspace, sourceFilesByPath,
+                    sourceLineCounts, addedLinesByPath);
         } finally {
             deleteWorkspace(workspace);
         }
@@ -129,7 +134,8 @@ public class SemgrepStaticAnalysisService {
             JsonNode results,
             Path workspace,
             Map<String, ChangedFile> sourceFilesByPath,
-            Map<String, Long> sourceLineCounts) {
+            Map<String, Long> sourceLineCounts,
+            Map<String, Set<Integer>> addedLinesByPath) {
         List<ReviewFinding> findings = new ArrayList<>();
         for (JsonNode result : results) {
             JsonNode pathNode = result.path("path");
@@ -140,12 +146,15 @@ public class SemgrepStaticAnalysisService {
             JsonNode metadataNode = extra.path("metadata");
             JsonNode categoryNode = metadataNode.path("category");
             JsonNode lineNode = result.path("start").path("line");
+            JsonNode endLineNode = result.path("end").path("line");
             if (!result.isObject() || !pathNode.isTextual() || !ruleIdNode.isTextual()
                     || !extra.isObject() || !messageNode.isTextual() || !severityNode.isTextual()
                     || (!metadataNode.isMissingNode() && !metadataNode.isNull() && !metadataNode.isObject())
                     || (metadataNode.isObject() && !categoryNode.isMissingNode()
                     && !categoryNode.isNull() && !categoryNode.isTextual())
-                    || !lineNode.isIntegralNumber() || !lineNode.canConvertToInt()) {
+                    || !lineNode.isIntegralNumber() || !lineNode.canConvertToInt()
+                    || (!endLineNode.isMissingNode()
+                    && (!endLineNode.isIntegralNumber() || !endLineNode.canConvertToInt()))) {
                 throw new ReviewIntegrationException("Semgrep returned an invalid finding");
             }
 
@@ -157,9 +166,14 @@ public class SemgrepStaticAnalysisService {
             String message = messageNode.asText();
             String ruleId = ruleIdNode.asText();
             int line = lineNode.asInt();
+            int endLine = endLineNode.isMissingNode() ? line : endLineNode.asInt();
             if (message.isBlank() || ruleId.isBlank() || line <= 0
-                    || line > sourceLineCounts.get(path)) {
+                    || endLine < line || endLine > sourceLineCounts.get(path)) {
                 throw new ReviewIntegrationException("Semgrep returned an invalid finding");
+            }
+            if (addedLinesByPath.getOrDefault(path, Set.of()).stream()
+                    .noneMatch(changedLine -> changedLine >= line && changedLine <= endLine)) {
+                continue;
             }
             findings.add(new ReviewFinding(
                     path,
